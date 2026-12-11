@@ -11,7 +11,7 @@ make.fun's "Build the best token launch radar" bounty, $1,325 in USDC.
 ## What it is
 
 One sealed snapshot of 758 protocols (DefiLlama, 2026-11-14) goes in. Out
-comes a ranked board of 195 pre-token protocols, a dashboard a reader can
+comes a ranked board of 190 pre-token protocols, a dashboard a reader can
 use offline, and a dossier the judge reads.
 
 The model, radar-2, in one line:

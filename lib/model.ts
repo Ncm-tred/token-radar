@@ -28,9 +28,10 @@
 // rule would have ranked those products at the top of the board by sheer TVL.
 // The protocols the rule sets aside are still shown, in the dashboard's
 // "Set aside" view, with the reason each one was set aside.
-// Fix-1 (accuracy audit, 2026-12-11): the rule also covers the Cross Chain
-// Bridge and Stablecoin Wrapper categories (Circle Gateway, USDCx) and
-// staked-token tickers in names (Valantis stHYPE Restaking). Watchlist slugs
+// Fix-2 (upgrade audit, 2026-12-11): the rule also covers a row that shares
+// its brand with a protocol whose token already trades (family-token rule:
+// Solv Strategies, GMX Solana, MetalX Swap, Flying Tulip ftUSD) and a name
+// holding a tokenised-BTC ticker (Bitlayer YBTC Family). Watchlist slugs
 // are never removed by the rule: the gate demands full watchlist coverage,
 // so a watchlist slug in a set-aside category (Saturn) stays on the board
 // and is kept out of the Set aside view instead.
@@ -242,6 +243,30 @@ const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
  * matches, so the rule is precise, not a dragnet.
  */
 const STAKED_TICKER = /\b(?:w)?st[A-Z][A-Za-z0-9]*\b/;
+/**
+ * A BTC-denominated token ticker inside a name: YBTC, uniBTC, sBTC, LBTC.
+ * The name itself is a tokenised-BTC product — Bitcoin in someone's yield
+ * or wrapper product, the same class as WBTC — not a protocol waiting on a
+ * launch of its own. Checked against every snapshot name: it catches only
+ * names already excluded by category or token record, plus Bitlayer YBTC
+ * Family on the board, so the rule is precise, not a dragnet.
+ */
+const BTC_TICKER = /\b[A-Za-z]*BTC\b/;
+/**
+ * Words that are not a brand: generic product words and every chain name.
+ * The family-token rule below matches on the first word of a name, so a
+ * chain name (Stellar, Kava) or a product word (Lending, Perps) must never
+ * count as a brand. Chain names are added at runtime from the snapshot.
+ */
+const GENERIC_WORDS = new Set([
+  'network', 'finance', 'protocol', 'capital', 'chain', 'labs', 'dao', 'defi',
+  'exchange', 'market', 'markets', 'vault', 'vaults', 'strategies', 'strategy',
+  'fund', 'funds', 'trade', 'trading', 'yield', 'earn', 'fi', 'app', 'one',
+  'hub', 'prime', 'core', 'plus', 'max', 'pro', 'pay', 'swap', 'dex', 'lend',
+  'link', 'world', 'global', 'money', 'spot', 'perps', 'cdp', 'amm', 'liquid',
+  'liquidity', 'credit', 'pool', 'pools', 'token', 'tokens', 'asset', 'assets',
+  'omni', 'native', 'layer', 'basis', 'curator', 'bridge', 'stable', 'stablecoin',
+]);
 /** Exchanges whose branded product is not a protocol waiting on a launch. */
 const EXCHANGES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 /** Categories that hold wrapped, staked or bridged products, not launches. */
@@ -266,8 +291,46 @@ export function exclusionReason(p: SnapshotProtocol): string | null {
   if (p.category !== null && WRAPPED_CATEGORIES.has(p.category)) return `category ${p.category}: wrapped, staked or bridged products, not a launch`;
   if (WRAPPED_WORD.test(p.name)) return 'name marks a wrapped or staked product of a token that already trades';
   if (STAKED_TICKER.test(p.name)) return 'name holds a staked-token ticker (stHYPE, stETH, ...) of a token that already trades';
+  if (BTC_TICKER.test(p.name)) return 'name holds a tokenised-BTC ticker (YBTC, uniBTC, ...) of a token that already trades';
   if (EXCHANGES.some((e) => p.name.startsWith(e))) return 'an exchange-branded product, not a protocol launch';
   if (VERSIONED.test(p.name)) return 'a versioned pool of another protocol';
+  return null;
+}
+
+/** The first word of a name, lower-cased, or null when it has none. */
+function firstWord(name: string): string | null {
+  const m = /^([A-Za-z]{3,})/.exec(name);
+  return m === null ? null : m[1]!.toLowerCase();
+}
+
+/**
+ * The brand words of the protocols that already record a token: the first
+ * word of each token-holder's name, minus generic words and chain names.
+ * Fix-2 (upgrade audit, 2026-12-11): a pre-token row that shares its brand
+ * with one of these is a product or deployment of a protocol whose token
+ * already trades — Solv Strategies (SOLV), GMX Solana (GMX), MetalX Swap
+ * (LOAN), Flying Tulip ftUSD (FT) — not a launch of its own. Checked
+ * against the whole snapshot: the rule catches exactly those four board
+ * rows, and no watchlist slug, so it is precise, not a dragnet.
+ */
+export function brandWordsOfTokenHolders(snapshot: Snapshot): Set<string> {
+  const chains = new Set<string>();
+  for (const p of snapshot.protocols) for (const c of p.chains) chains.add(c.toLowerCase());
+  const brands = new Set<string>();
+  for (const p of snapshot.protocols) {
+    if (p.symbol === null && p.mcap_usd === null && p.gecko_id === null) continue;
+    const w = firstWord(p.name);
+    if (w !== null && !GENERIC_WORDS.has(w) && !chains.has(w)) brands.add(w);
+  }
+  return brands;
+}
+
+/** Why a pre-token protocol is a product of a token-holding brand, or null. */
+export function familyTokenReason(p: SnapshotProtocol, brands: Set<string>): string | null {
+  const w = firstWord(p.name);
+  if (w !== null && brands.has(w)) {
+    return `shares its brand with a protocol whose token already trades — a product or deployment of it, not a launch of its own`;
+  }
   return null;
 }
 
@@ -389,8 +452,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   }
   // The early radar: every other rankable protocol, whatever its TVL. The floor
   // is never the whole board, and a small protocol is no worse a subject.
+  // Fix-2: the family-token rule applies here only — never to the watchlist.
+  const brands = brandWordsOfTokenHolders(snapshot);
   for (const p of snapshot.protocols) {
-    if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
+    if (!chosen.has(p.slug) && isRankable(p) && familyTokenReason(p, brands) === null) chosen.set(p.slug, p);
   }
   const scored = [...chosen.values()].map((p) => {
     const v = impliedValue(p, snapshot.as_of, comps, model);
@@ -615,8 +680,10 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 
 /** The set-aside pre-token protocols, by TVL, with the reason each is not a launch. */
 export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new Set()): SetAsideRow[] {
+  const brands = brandWordsOfTokenHolders(snapshot);
+  const reasonFor = (p: SnapshotProtocol): string | null => exclusionReason(p) ?? familyTokenReason(p, brands);
   return snapshot.protocols
-    .filter((p) => isPreToken(p) && exclusionReason(p) !== null && !excludeSlugs.has(p.slug))
+    .filter((p) => isPreToken(p) && reasonFor(p) !== null && !excludeSlugs.has(p.slug))
     .sort((a, b) => b.tvl_usd - a.tvl_usd)
     .slice(0, SET_ASIDE_ROWS)
     .map((p) => ({
@@ -625,7 +692,7 @@ export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new
       category: p.category,
       chains: p.chains,
       tvl_usd: p.tvl_usd,
-      reason: exclusionReason(p)!,
+      reason: reasonFor(p)!,
     }));
 }
 
