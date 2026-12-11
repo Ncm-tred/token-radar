@@ -11,7 +11,7 @@ make.fun's "Build the best token launch radar" bounty, $1,325 in USDC.
 ## What it is
 
 One sealed snapshot of 758 protocols (DefiLlama, 2026-11-14) goes in. Out
-comes a ranked board of 190 pre-token protocols, a dashboard a reader can
+comes a ranked board of 187 pre-token protocols, a dashboard a reader can
 use offline, and a dossier the judge reads.
 
 The model, radar-2, in one line:
@@ -21,11 +21,12 @@ implied = TVL x categoryMultiple x growthMult x maturityMult
 ```
 
 - **categoryMultiple** is the median market-cap / TVL of the live-token
-  protocols in the same category (at least 3 of them), or of the nearest
-  donor category when a category has too few live comparables, or the
-  global median when there is no donor. Clamped to 0.05x-1.50x. This is
-  the comparables leg: what the market already pays, per dollar of TVL,
-  for protocols that do the same kind of work.
+  protocols in the same category (at least 3 of them, or 2 when the two
+  agree within 2x), or of the nearest donor category when a category has
+  too few live comparables, or the global median when there is no donor.
+  Clamped to 0.05x-1.50x. This is the comparables leg: what the market
+  already pays, per dollar of TVL, for protocols that do the same kind
+  of work.
 - **growthMult** is 1 + clamped 7-day TVL change / 100 x 0.5.
 - **maturityMult** is 0.6 + min(age, 1095 days) / 1095 x 0.4, where age is
   the time since DefiLlama first listed the protocol.
@@ -33,8 +34,12 @@ implied = TVL x categoryMultiple x growthMult x maturityMult
 Wrapped, staked and bridged products of tokens that already trade,
 centralised exchanges and versioned pools are set aside, not ranked,
 whatever their TVL: WBTC is Bitcoin on Ethereum, not a protocol still
-waiting on a launch of its own. The dashboard shows them in its
-"Set aside" view, with the reason each one was set aside.
+waiting on a launch of its own. A product that shares its brand with a
+protocol whose token already trades is set aside too — including a
+chain's own product, such as Manta CeDeFi or Kava Mint. The dashboard
+shows them in its "Set aside" view, with the reason each one was set
+aside. One dated exception: BitFi Basis is set aside because its BFI
+token began trading on 2026-11-20, after the 2026-11-14 snapshot.
 
 Every row carries a seven-step farm plan with what each step costs and
 how long it takes, derived from the protocol's own category, chains,

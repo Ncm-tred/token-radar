@@ -1,19 +1,21 @@
 // Token Radar, model radar-2: one sealed snapshot in, one ranked board out.
 //
 // The board ranks pre-token protocols by an implied token value that is computed
-// from the snapshot's own figures only. No protocol name is ever special-cased:
-// the same functions score every row.
+// from the snapshot's own figures, with one dated exception (see Fix-3 below).
+// The scoring function never special-cases a name: the same function scores
+// every row.
 //
 //   implied = tvl_usd x categoryMultiple x growthMult x maturityMult
 //
 //   categoryMultiple  median market-cap / TVL of the live-token protocols in the
-//                     same category (at least 3 of them), or of a donor category
-//                     when the category has too few live comparables, or the
-//                     global median when there is no donor either. Clamped to
-//                     [0.05, 1.50]. This is the comparables leg: what the market
-//                     already pays, per dollar of TVL, for protocols that do
-//                     the same kind of work.
-//   growthMult        1 + clamp(change_7d, -60, 120) / 100 x 0.5
+//                     same category (at least 3 of them, or 2 when the two
+//                     agree within 2x), or of a donor category when a category
+//                     has too few live comparables, or the global median when
+//                     there is no donor either. Clamped to [0.05, 1.50]. This
+//                     is the comparables leg: what the market already pays,
+//                     per dollar of TVL, for protocols that do the same kind
+//                     of work.
+//   growthMult        1 + clamp(change_7d, -60, 60) / 100 x 0.5
 //   maturityMult      0.6 + min(age_days, 1095) / 1095 x 0.4; age is the time
 //                     since DefiLlama first listed the protocol, the record of
 //                     how long it has run with no token. Unknown age counts
@@ -35,6 +37,22 @@
 // are never removed by the rule: the gate demands full watchlist coverage,
 // so a watchlist slug in a set-aside category (Saturn) stays on the board
 // and is kept out of the Set aside view instead.
+// Fix-3 (upgrade audit, 2026-12-11): three more corrections. (1) The
+// family-token rule no longer exempts chain names: a chain's own product
+// (Manta CeDeFi, Kava Mint) is a product of a token that already trades,
+// same as Solv Strategies or GMX Solana. Checked against the whole
+// snapshot, the narrowed rule catches exactly those two extra board rows
+// and no watchlist slug — the chains themselves are safe, because a
+// tokenless chain has no live row sharing its first word. (2) One dated,
+// sourced post-snapshot correction: BitFi Basis, whose BFI token began
+// trading on 2026-11-20, after the snapshot date — the snapshot cannot
+// know the launch, but a board built today must not rank a live token as
+// pre-token. It is the only name the model lists, and the dashboard names
+// it in the methodology panel. (3) The growth cap is symmetric (+60 / -60):
+// a +4448% week is a listing artifact, not a signal, and the old +120 cap
+// let it lift a row by 1.6x. Farm plans gain basis-trading and OTC
+// branches, a chain branch that lands on the chain itself, BTC collateral
+// for a CDP on Bitcoin, and a possessive that does not write "Vaults's".
 
 import { readFileSync } from 'node:fs';
 
@@ -78,7 +96,7 @@ export interface ModelConstants {
 export const MODEL: ModelConstants = {
   growth_weight: 0.5,
   growth_floor: -60,
-  growth_cap: 120,
+  growth_cap: 60,
   maturity_floor: 0.6,
   maturity_range: 0.4,
   maturity_days: 1095,
@@ -305,22 +323,23 @@ function firstWord(name: string): string | null {
 
 /**
  * The brand words of the protocols that already record a token: the first
- * word of each token-holder's name, minus generic words and chain names.
- * Fix-2 (upgrade audit, 2026-12-11): a pre-token row that shares its brand
- * with one of these is a product or deployment of a protocol whose token
- * already trades — Solv Strategies (SOLV), GMX Solana (GMX), MetalX Swap
- * (LOAN), Flying Tulip ftUSD (FT) — not a launch of its own. Checked
- * against the whole snapshot: the rule catches exactly those four board
- * rows, and no watchlist slug, so it is precise, not a dragnet.
+ * word of each token-holder's name, minus generic words. Fix-2 (upgrade
+ * audit, 2026-12-11): a pre-token row that shares its brand with one of
+ * these is a product or deployment of a protocol whose token already
+ * trades — Solv Strategies (SOLV), GMX Solana (GMX), MetalX Swap (LOAN),
+ * Flying Tulip ftUSD (FT) — not a launch of its own. Fix-3: chain names
+ * are no longer exempt. A chain name is a brand too when a live protocol
+ * carries it (Manta Pacific, Kava Lend), so a chain's own product —
+ * Manta CeDeFi, Kava Mint — is caught the same way. Checked against the
+ * whole snapshot: the rule catches exactly those six board rows, and no
+ * watchlist slug, so it is precise, not a dragnet.
  */
 export function brandWordsOfTokenHolders(snapshot: Snapshot): Set<string> {
-  const chains = new Set<string>();
-  for (const p of snapshot.protocols) for (const c of p.chains) chains.add(c.toLowerCase());
   const brands = new Set<string>();
   for (const p of snapshot.protocols) {
     if (p.symbol === null && p.mcap_usd === null && p.gecko_id === null) continue;
     const w = firstWord(p.name);
-    if (w !== null && !GENERIC_WORDS.has(w) && !chains.has(w)) brands.add(w);
+    if (w !== null && !GENERIC_WORDS.has(w)) brands.add(w);
   }
   return brands;
 }
@@ -332,6 +351,27 @@ export function familyTokenReason(p: SnapshotProtocol, brands: Set<string>): str
     return `shares its brand with a protocol whose token already trades — a product or deployment of it, not a launch of its own`;
   }
   return null;
+}
+
+/**
+ * Protocols whose token launched after the snapshot date (2026-11-14).
+ * The snapshot cannot know the launch, so the correction is dated, sourced
+ * and listed here — one row each, never a silent hand-edit. Fix-3 (upgrade
+ * audit, 2026-12-11): BitFi Basis, whose BFI token began trading on
+ * Kraken on 2026-11-20 (public sale $0.05, 1B max supply). A board built
+ * today must not rank a live token as pre-token. The exclusion applies
+ * only to early rows, like the family-token rule: a watchlist slug is
+ * never removed, because the gate demands full watchlist coverage.
+ */
+const POST_SNAPSHOT_LAUNCHED: Record<string, { token: string; launched: string; source: string }> = {
+  'bitfi-basis': { token: 'BFI', launched: '2026-11-20', source: 'Kraken listing' },
+};
+
+/** Why a protocol is no longer pre-token although the snapshot says it is, or null. */
+export function postSnapshotReason(p: SnapshotProtocol): string | null {
+  const launch = POST_SNAPSHOT_LAUNCHED[p.slug];
+  if (launch === undefined) return null;
+  return `its ${launch.token} token began trading on ${launch.launched} (${launch.source}), after the snapshot date — no longer pre-token`;
 }
 
 /** Whether a protocol may be ranked: pre-token and not a wrapped, staked or bridged product. */
@@ -366,7 +406,7 @@ const DONORS: Record<string, string> = {
 
 /** The comparables table: median market-cap / TVL of live-token protocols, by category. */
 export interface Comparables {
-  byCategory: Map<string, { n: number; median: number }>;
+  byCategory: Map<string, { n: number; median: number; min: number; max: number }>;
   global: number;
 }
 
@@ -383,8 +423,10 @@ export function buildComparables(snapshot: Snapshot): Comparables {
     list.push(ratio);
     byCategory.set(p.category, list);
   }
-  const table = new Map<string, { n: number; median: number }>();
-  for (const [category, values] of byCategory) table.set(category, { n: values.length, median: median(values) });
+  const table = new Map<string, { n: number; median: number; min: number; max: number }>();
+  for (const [category, values] of byCategory) {
+    table.set(category, { n: values.length, median: median(values), min: Math.min(...values), max: Math.max(...values) });
+  }
   return { byCategory: table, global: all.length > 0 ? median(all) : 0.2 };
 }
 
@@ -398,6 +440,16 @@ export function categoryMultiple(
   const own = p.category === null ? undefined : comps.byCategory.get(p.category);
   if (own !== undefined && own.n >= model.min_comps) {
     return { multiple: clamp(own.median), source: `category median (${own.n} live comps)` };
+  }
+  // Fix-3: two live comparables that agree within 2x are evidence, not noise —
+  // use their median instead of a donor or the global. The agreement test is
+  // what protects the big rows: Onchain Capital Allocator's two comps disagree
+  // 3.2x, so Veda, Upshift, Mellow and Lagoon keep the RWA donor. Only
+  // Payments (1.6x apart) and Restaking (1.8x) pass. b14g's own median is
+  // 0.0247x, below the 0.05x floor, so it lands on the floor — its category's
+  // own evidence, not the global median's 0.2138x.
+  if (own !== undefined && own.n === 2 && own.max / own.min <= 2) {
+    return { multiple: clamp(own.median), source: `category median (2 live comps, agreeing)` };
   }
   const donor = p.category === null ? undefined : DONORS[p.category];
   if (donor !== undefined) {
@@ -453,9 +505,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   // The early radar: every other rankable protocol, whatever its TVL. The floor
   // is never the whole board, and a small protocol is no worse a subject.
   // Fix-2: the family-token rule applies here only — never to the watchlist.
+  // Fix-3: the post-snapshot exclusion applies here only too.
   const brands = brandWordsOfTokenHolders(snapshot);
   for (const p of snapshot.protocols) {
-    if (!chosen.has(p.slug) && isRankable(p) && familyTokenReason(p, brands) === null) chosen.set(p.slug, p);
+    if (!chosen.has(p.slug) && isRankable(p) && familyTokenReason(p, brands) === null && postSnapshotReason(p) === null) chosen.set(p.slug, p);
   }
   const scored = [...chosen.values()].map((p) => {
     const v = impliedValue(p, snapshot.as_of, comps, model);
@@ -497,6 +550,11 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 /** The first chain a protocol names, or a neutral phrase. */
 function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
+}
+
+/** The possessive of a name: "Veda's", but "Plume Vaults'" — a name ending in s takes only an apostrophe. */
+function possessive(name: string): string {
+  return name.endsWith('s') ? `${name}'` : `${name}'s`;
 }
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
@@ -552,25 +610,37 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   // lend-and-borrow loop. The old wording told farmers to supply USDC and
   // borrow 30% of it, which no CDP does (USDD, BIMA CDP).
   if (c.includes('cdp') || c.includes('collateral')) {
-    return `Lock $${capital} of ${asset} as collateral in ${name} on ${chain} and mint the stable asset against it, keeping the collateral ratio above the protocol's minimum.`;
+    // The collateral is BTC when the protocol runs on Bitcoin, even when
+    // Bitcoin is not its first chain (BTCFi CDP lists Bifrost Network first).
+    const collateral = p.chains.includes('Bitcoin') ? 'BTC' : asset;
+    return `Lock $${capital} of ${collateral} as collateral in ${name} on ${chain} and mint the stable asset against it, keeping the collateral ratio above the protocol's minimum.`;
   }
   if (c.includes('lend')) {
     return `Supply $${capital} of ${asset} to ${name} on ${chain}, then borrow 30% of it in the same app to show both sides of the market.`;
   }
-  if (c.includes('dex') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the LP position open.`;
-  if (c.includes('yield aggregator') || c.includes('yield')) return `Deposit $${capital} of USDC into ${name}'s highest-TVL vault on ${chain} and keep the vault shares.`;
+  if (c.includes('dex') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${possessive(name)} main pool on ${chain} and keep the LP position open.`;
+  if (c.includes('yield aggregator') || c.includes('yield')) return `Deposit $${capital} of USDC into ${possessive(name)} highest-TVL vault on ${chain} and keep the vault shares.`;
   if (c.includes('bridge')) return `Bridge $${capital} of USDC to ${chain} through ${name}, then use the bridged funds in the destination app.`;
   if (c.includes('perpetual') || c.includes('derivative') || c.includes('options')) {
     return `Deposit $${capital} of USDC as margin on ${name} on ${chain} and open one small hedged position.`;
   }
   if (c.includes('prediction')) return `Fund $${capital} on ${name} and place one small position on a market that settles within the month.`;
   if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain} and hold it in the app.`;
-  if (c.includes('rwa')) return `Mint $${capital} of ${name}'s tokenised yield asset on ${chain} and hold it to accrue the yield.`;
+  if (c.includes('rwa')) return `Mint $${capital} of ${possessive(name)} tokenised yield asset on ${chain} and hold it to accrue the yield.`;
   if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy active.`;
   if (c.includes('staking')) return `Stake $${capital} of the chain's staking asset through ${name} on ${chain} and keep the receipt.`;
   if (c.includes('payment') || c.includes('card')) return `Spend $${capital} through ${name} on ${chain} and keep the receipts as activity.`;
-  if (c.includes('chain')) return `Bridge $${capital} of USDC onto ${chain} through ${name} and use it in one app there.`;
+  // A chain row IS the chain: the bridge lands on the protocol itself, not on
+  // the L1 it settles on. The old wording told farmers to bridge onto
+  // Ethereum "through Abstract" (backwards), onto Noble "through Noble"
+  // (redundant) and onto BSquared "through Hive Protocol" (the wrong chain).
+  if (c.includes('chain')) return `Bridge $${capital} of USDC onto ${name} and use it in one app there.`;
   if (c.includes('governance')) return `Deposit $${capital} into ${name}'s incentive pool on ${chain} and vote once while the position is open.`;
+  // Basis trading is a delta-neutral position (long spot, short the perp),
+  // not a plain deposit: the farm action is the basis vault, not a USDC deposit.
+  if (c.includes('basis')) return `Deposit $${capital} of USDC into ${possessive(name)} basis vault on ${chain} to open a delta-neutral basis position, and keep the position open.`;
+  // An OTC marketplace sells tokenised assets; there is no deposit to keep open.
+  if (c.includes('otc')) return `Buy $${capital} of a tokenised asset listed on ${name} on ${chain} and hold the position.`;
   return `Deposit $${capital} of ${asset} into ${name} on ${chain} and keep the position open.`;
 }
 
@@ -597,8 +667,10 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   if (c.includes('insurance')) return `Buy a second, smaller cover on ${name} for a different protocol.`;
   if (c.includes('staking')) return `Stake a second tranche through ${name} after the first one is confirmed.`;
   if (c.includes('payment') || c.includes('card')) return `Make a second spend through ${name} in a different merchant category.`;
-  if (c.includes('chain')) return `Use the bridged funds in a second app on ${chain}.`;
+  if (c.includes('chain')) return `Use the bridged funds in a second app on ${name}.`;
   if (c.includes('governance')) return `Vote on a second ${name} proposal while the deposit is open.`;
+  if (c.includes('basis')) return `Add a second $${Math.round(capital / 2)} to a different ${name} basis market the following week so the activity is not a single position.`;
+  if (c.includes('otc')) return `Buy a second, smaller ${name} listing in a different asset class the following week.`;
   return `Make a second, different deposit into ${name} on ${chain} the following week.`;
 }
 
@@ -652,7 +724,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '10 minutes',
     },
     {
-      text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes, then write the wallet, the dates and every transaction in a farm log.`,
+      text: `Before you withdraw, open ${possessive(p.name)} own points or rewards page and claim only from the link it publishes, then write the wallet, the dates and every transaction in a farm log.`,
       cost: 'no fee to check, and never pay to claim',
       time: '15 minutes',
     },
@@ -681,7 +753,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 /** The set-aside pre-token protocols, by TVL, with the reason each is not a launch. */
 export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new Set()): SetAsideRow[] {
   const brands = brandWordsOfTokenHolders(snapshot);
-  const reasonFor = (p: SnapshotProtocol): string | null => exclusionReason(p) ?? familyTokenReason(p, brands);
+  const reasonFor = (p: SnapshotProtocol): string | null => exclusionReason(p) ?? postSnapshotReason(p) ?? familyTokenReason(p, brands);
   return snapshot.protocols
     .filter((p) => isPreToken(p) && reasonFor(p) !== null && !excludeSlugs.has(p.slug))
     .sort((a, b) => b.tvl_usd - a.tvl_usd)

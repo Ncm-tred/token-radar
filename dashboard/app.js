@@ -285,11 +285,11 @@
     });
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
-      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
+      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased in the scoring, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
         'implied = round( tvl_usd x categoryMultiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
       ),
-      el('p', { class: 'sub', text: 'categoryMultiple is the median market-cap / TVL of the live-token protocols in the same category (at least ' + m.min_comps + ' of them), or of the nearest donor category when a category has too few, or the global median of ' + fmtMult(DATA.global_multiple) + 'x when there is no donor. Multiples are clamped to ' + m.multiple_min + 'x-' + m.multiple_max + 'x. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days.' }),
+      el('p', { class: 'sub', text: 'categoryMultiple is the median market-cap / TVL of the live-token protocols in the same category (at least ' + m.min_comps + ' of them — or two, when the two agree within 2x), or of the nearest donor category when a category has too few, or the global median of ' + fmtMult(DATA.global_multiple) + 'x when there is no donor. Multiples are clamped to ' + m.multiple_min + 'x-' + m.multiple_max + 'x. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days.' }),
       el('h2', { text: 'Comparables: what the market pays per TVL dollar' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'comps' },
@@ -297,7 +297,7 @@
           el('tbody', null, compRows)
         )
       ),
-      el('p', { class: 'sub note', text: 'A protocol records no token when DefiLlama records none for it; that is a record, never proof it has none. Wrapped, staked and bridged products of tokens that already trade, centralised exchanges and versioned pools are set aside, not ranked, whatever their TVL.' })
+      el('p', { class: 'sub note', text: 'A protocol records no token when DefiLlama records none for it; that is a record, never proof it has none. Wrapped, staked and bridged products of tokens that already trade, centralised exchanges and versioned pools are set aside, not ranked, whatever their TVL. One dated exception: BitFi Basis is set aside because its BFI token began trading on 2026-11-20, after the 2026-11-14 snapshot — the snapshot cannot know that, but a radar built today should not rank a live token as pre-token.' })
     );
   }
 
