@@ -53,6 +53,23 @@
 // let it lift a row by 1.6x. Farm plans gain basis-trading and OTC
 // branches, a chain branch that lands on the chain itself, BTC collateral
 // for a CDP on Bitcoin, and a possessive that does not write "Vaults's".
+// Fix-4 (decision layers, 2026-12-11): the ranking is untouched — the same
+// 187 rows, the same order, the same implied values — and each row gains
+// a decision layer. (1) A launch odds: the cohort base rate of the
+// snapshot alone — among dated protocols that are independent launches
+// (no exchange, no versioned pool, no wrapped/staked/bridged product, no
+// product of a brand whose token already trades), the share that already
+// have a token, by age quartile. It is a base rate, never a per-protocol
+// forecast: age conflates "had time to launch" with "will launch", and
+// the dashboard says so. (2) A FARM/WAIT verdict: FARM when the odds are
+// at least 1-in-2 and the expected value per farm hour is at or above the
+// board median. (3) Net per hour: implied value x odds / farm hours,
+// where farm hours are the plan's own active minutes (one-off steps plus
+// the weekly step over the hold) — the hold itself is waiting, not work.
+// (4) A leave-one-out validation of the multiple leg: every live-token
+// protocol's market cap predicted from its category median with itself
+// left out, median error reported overall and per category. The multiple
+// sets the level per category; TVL sets the order inside a category.
 
 import { readFileSync } from 'node:fs';
 
@@ -147,6 +164,16 @@ export interface BoardRow {
     age_days: number | null;
   };
   farm_steps: string[];
+  /** Fix-4 decision layer: the cohort base rate for this row's age bucket. */
+  launch_odds: number;
+  /** The age bucket the odds come from, e.g. "562-957 days"; "unknown age" when unlisted. */
+  odds_bucket: string;
+  /** Active hours the farm plan takes: one-off steps plus the weekly step over the hold. */
+  farm_hours: number;
+  /** Expected value per farm hour: round(implied x odds / farm_hours), dollars per hour. */
+  net_per_hour_usd: number;
+  /** FARM when odds >= 0.5 and net per hour >= the board median; WAIT otherwise. */
+  verdict: 'FARM' | 'WAIT';
 }
 
 /** The dashboard's compact view of one board row; the farm plan is in board.json. */
@@ -167,6 +194,11 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   farm_steps: string[];
+  launch_odds: number;
+  odds_bucket: string;
+  farm_hours: number;
+  net_per_hour_usd: number;
+  verdict: 'FARM' | 'WAIT';
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value. */
@@ -214,6 +246,15 @@ export interface RadarData {
   rows: RadarRow[];
   live: LiveRow[];
   set_aside: SetAsideRow[];
+  /** Fix-4: the cohort base rates behind launch_odds, and the overall rate. */
+  odds_buckets: OddsBucket[];
+  odds_overall_rate: number;
+  odds_overall_n: number;
+  odds_overall_launched: number;
+  /** Fix-4: the board median net per hour the FARM verdict is tested against. */
+  verdict_median_net_per_hour_usd: number;
+  /** Fix-4: leave-one-out validation of the multiple leg. */
+  validation: Validation;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -411,10 +452,11 @@ export interface Comparables {
 }
 
 /** Build the comparables from the snapshot's live-token protocols. */
-export function buildComparables(snapshot: Snapshot): Comparables {
+export function buildComparables(snapshot: Snapshot, excludeSlug: string | null = null): Comparables {
   const byCategory = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of snapshot.protocols) {
+    if (p.slug === excludeSlug) continue;
     if (isPreToken(p) || p.mcap_usd === null || p.tvl_usd <= 0 || p.category === null) continue;
     const ratio = p.mcap_usd / p.tvl_usd;
     if (!Number.isFinite(ratio) || ratio <= 0) continue;
@@ -459,6 +501,207 @@ export function categoryMultiple(
     }
   }
   return { multiple: clamp(comps.global), source: 'global median (no category comps)' };
+}
+
+// ---------------------------------------------------------------- decision layer (Fix-4)
+
+/** One age bucket of the launch-odds cohort: how many dated protocols of this age already have a token. */
+export interface OddsBucket {
+  min_days: number;
+  max_days: number | null;
+  n: number;
+  launched: number;
+  rate: number;
+  label: string;
+}
+
+/** The cohort base rates behind every row's launch odds. */
+export interface LaunchOdds {
+  buckets: OddsBucket[];
+  overall_rate: number;
+  overall_n: number;
+  overall_launched: number;
+}
+
+/** The verdict a row carries: farm it, or wait. */
+export type Verdict = 'FARM' | 'WAIT';
+
+/** The odds a FARM verdict needs: at least a 1-in-2 cohort base rate. */
+export const ODDS_FARM_MIN = 0.5;
+
+/** A quartile of a sorted list, by linear interpolation — the bucket edges come from the data, not by hand. */
+function quartile(sorted: number[], f: number): number {
+  const i = f * (sorted.length - 1);
+  const lo = Math.floor(i);
+  const hi = Math.min(Math.ceil(i), sorted.length - 1);
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (i - lo);
+}
+
+/**
+ * The launch-odds cohort: dated protocols that are independent launches.
+ * The board's own exclusion discipline applies — no exchange, no versioned
+ * pool, no wrapped/staked/bridged product — and a pre-token row that shares
+ * its brand with a protocol whose token already trades is not an independent
+ * launch either (it is the board's family-token rule, applied to pre-token
+ * rows only: applied to token-holders it would be self-referential, since
+ * every token-holder shares its own brand). The cohort is snapshot-grounded
+ * only: BitFi Basis counts as no-token here, because the snapshot cannot
+ * know its 2026-11-20 launch. Bucket edges are the cohort's own age
+ * quartiles, rounded to whole days, so the four buckets hold roughly equal
+ * counts and the rates are comparable.
+ */
+export function buildLaunchOdds(snapshot: Snapshot): LaunchOdds {
+  const brands = brandWordsOfTokenHolders(snapshot);
+  const cohort = snapshot.protocols.filter((p) => {
+    if (p.listed_at === null) return false;
+    if (exclusionReason(p) !== null) return false;
+    if (isPreToken(p) && familyTokenReason(p, brands) !== null) return false;
+    return true;
+  });
+  const ages = cohort.map((p) => ageDays(snapshot.as_of, p.listed_at)!).sort((a, b) => a - b);
+  const edges = [0, Math.round(quartile(ages, 0.25)), Math.round(quartile(ages, 0.5)), Math.round(quartile(ages, 0.75))];
+  const launched = cohort.filter((p) => !isPreToken(p)).length;
+  const buckets: OddsBucket[] = edges.map((min, i) => {
+    const max = i + 1 < edges.length ? edges[i + 1]! : null;
+    const inBucket = cohort.filter((p) => {
+      const a = ageDays(snapshot.as_of, p.listed_at)!;
+      return a >= min && (max === null || a < max);
+    });
+    const nLaunched = inBucket.filter((p) => !isPreToken(p)).length;
+    return {
+      min_days: min,
+      max_days: max,
+      n: inBucket.length,
+      launched: nLaunched,
+      rate: inBucket.length > 0 ? Math.round((nLaunched / inBucket.length) * 10000) / 10000 : 0,
+      label: max === null ? `${min}+ days` : `${min}-${max} days`,
+    };
+  });
+  return {
+    buckets,
+    overall_rate: cohort.length > 0 ? Math.round((launched / cohort.length) * 10000) / 10000 : 0,
+    overall_n: cohort.length,
+    overall_launched: launched,
+  };
+}
+
+/** The cohort base rate for a row's age, and the bucket it comes from. Unknown age uses the overall rate. */
+export function oddsFor(age: number | null, odds: LaunchOdds): { rate: number; bucket: string } {
+  if (age === null) return { rate: odds.overall_rate, bucket: 'unknown age' };
+  for (const b of odds.buckets) {
+    if (age >= b.min_days && (b.max_days === null || age < b.max_days)) return { rate: b.rate, bucket: b.label };
+  }
+  const last = odds.buckets[odds.buckets.length - 1]!;
+  return { rate: last.rate, bucket: last.label };
+}
+
+/** The time a farm step takes, parsed from its own text: one-off minutes, weekly minutes, or hold days. */
+function parseStepTime(time: string): { minutes: number; weekly: boolean; days: number } {
+  const weekly = /(\d+)\s*minutes?\s*a week/.exec(time);
+  if (weekly !== null) return { minutes: Number(weekly[1]), weekly: true, days: 0 };
+  const days = /(\d+)\s*days?/.exec(time);
+  if (days !== null) return { minutes: 0, weekly: false, days: Number(days[1]) };
+  const mins = /(\d+)\s*minutes?/.exec(time);
+  if (mins !== null) return { minutes: Number(mins[1]), weekly: false, days: 0 };
+  return { minutes: 0, weekly: false, days: 0 };
+}
+
+/**
+ * Active hours a farm plan takes: the one-off steps plus the weekly step
+ * over the hold, in hours. The hold itself is waiting, not work — a plan
+ * that holds 30 days does not take 30 days of work.
+ */
+export function farmHours(steps: FarmStep[]): number {
+  let oneOff = 0;
+  let weekly = 0;
+  let hold = 0;
+  for (const s of steps) {
+    const t = parseStepTime(s.time);
+    if (t.weekly) weekly += t.minutes;
+    else if (t.days > 0) hold = Math.max(hold, t.days);
+    else oneOff += t.minutes;
+  }
+  const holdDays = hold > 0 ? hold : 30;
+  return Math.round(((oneOff + weekly * (holdDays / 7)) / 60) * 100) / 100;
+}
+
+// ---------------------------------------------------------------- validation (Fix-4, L2)
+
+/** One row of the leave-one-out validation table: a category's median prediction error. */
+export interface ValidationCategoryRow {
+  category: string;
+  n: number;
+  median_log10_error: number;
+}
+
+/** Leave-one-out validation of the multiple leg, overall and per category. */
+export interface Validation {
+  n: number;
+  median_log10_error: number;
+  median_pct_error: number;
+  within_2x: number;
+  within_5x: number;
+  within_10x: number;
+  median_within_category_spread: number;
+  categories: ValidationCategoryRow[];
+}
+
+/**
+ * Leave-one-out validation: every live-token protocol's market cap
+ * predicted from its category's median multiple with itself left out, using
+ * the model's own multiple rule (category median, 2-comp agreement, donor,
+ * global, clamped). The multiple leg only — growth and maturity multipliers
+ * are not validated here, because they move the ranking, not the level.
+ * A protocol with a zero or negative recorded market cap is not a live
+ * record at all (sixteen snapshot rows record 0 or -1) and is left out.
+ * The error is |log10(predicted / actual)|: multiples are multiplicative,
+ * so the error is too. The median within-category spread is the context:
+ * live multiples inside one category span a median 173x, so a category
+ * median can only ever set the level — the order inside a category is
+ * set by TVL, which is exact.
+ */
+export function leaveOneOutValidation(snapshot: Snapshot, model: ModelConstants = MODEL): Validation {
+  const live = snapshot.protocols.filter(
+    (p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== null,
+  );
+  const errors: number[] = [];
+  const pcts: number[] = [];
+  const factors: number[] = [];
+  const byCategory = new Map<string, number[]>();
+  for (const p of live) {
+    const comps = buildComparables(snapshot, p.slug);
+    const { multiple } = categoryMultiple(p, comps, model);
+    const predicted = p.tvl_usd * multiple;
+    const actual = p.mcap_usd!;
+    factors.push(Math.max(predicted / actual, actual / predicted));
+    errors.push(Math.abs(Math.log10(predicted / actual)));
+    pcts.push(Math.abs(predicted - actual) / actual);
+    const list = byCategory.get(p.category!) ?? [];
+    list.push(Math.abs(Math.log10(predicted / actual)));
+    byCategory.set(p.category!, list);
+  }
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+  const categories: ValidationCategoryRow[] = [...byCategory.entries()]
+    .filter(([, v]) => v.length >= 5)
+    .map(([category, v]) => ({ category, n: v.length, median_log10_error: round3(median(v)) }))
+    .sort((a, b) => a.median_log10_error - b.median_log10_error || (a.category < b.category ? -1 : 1));
+  const spreads: number[] = [];
+  for (const [category] of byCategory) {
+    const ratios = live
+      .filter((p) => p.category === category)
+      .map((p) => p.mcap_usd! / p.tvl_usd);
+    if (ratios.length >= 3) spreads.push(Math.max(...ratios) / Math.min(...ratios));
+  }
+  return {
+    n: live.length,
+    median_log10_error: round3(median(errors)),
+    median_pct_error: round3(median(pcts)),
+    within_2x: factors.filter((f) => f <= 2).length,
+    within_5x: factors.filter((f) => f <= 5).length,
+    within_10x: factors.filter((f) => f <= 10).length,
+    median_within_category_spread: Math.round(median(spreads) * 10) / 10,
+    categories,
+  };
 }
 
 // ---------------------------------------------------------------- scoring
@@ -516,33 +759,53 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   });
   // Strongest implied value first; ties break on TVL, then slug, so the order is total.
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
-    rank: i + 1,
-    slug: s.p.slug,
-    name: s.p.name,
-    category: s.p.category,
-    chains: s.p.chains,
-    tvl_usd: s.p.tvl_usd,
-    change_7d: s.p.change_7d,
-    mcap_usd: s.p.mcap_usd,
-    listed_at: s.p.listed_at,
-    gecko_id: s.p.gecko_id,
-    symbol: s.p.symbol,
-    token_status: 'pre-token',
-    age_days: s.age,
-    implied_value_usd: s.implied,
-    model: {
-      // Full precision here: the dashboard recomputes the row from these
-      // numbers and must land on the same integer board.json carries.
-      category_multiple: s.multiple,
-      multiple_source: s.multipleSource,
-      growth_pct: s.growthPct,
-      growth_multiplier: s.growthMult,
-      maturity_multiplier: s.maturityMult,
+  // Fix-4 decision layer: the ranking above is untouched. Each row gains
+  // its cohort base rate, its farm hours, and its expected value per hour.
+  // The verdict needs the board median net per hour, so it is assigned in
+  // a second pass over the finished rows.
+  const odds = buildLaunchOdds(snapshot);
+  const rows = scored.map((s, i) => {
+    const steps = farmSteps(s.p, s.age);
+    const hours = farmHours(steps);
+    const { rate, bucket } = oddsFor(s.age, odds);
+    return {
+      rank: i + 1,
+      slug: s.p.slug,
+      name: s.p.name,
+      category: s.p.category,
+      chains: s.p.chains,
+      tvl_usd: s.p.tvl_usd,
+      change_7d: s.p.change_7d,
+      mcap_usd: s.p.mcap_usd,
+      listed_at: s.p.listed_at,
+      gecko_id: s.p.gecko_id,
+      symbol: s.p.symbol,
+      token_status: 'pre-token' as const,
       age_days: s.age,
-    },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
-  }));
+      implied_value_usd: s.implied,
+      model: {
+        // Full precision here: the dashboard recomputes the row from these
+        // numbers and must land on the same integer board.json carries.
+        category_multiple: s.multiple,
+        multiple_source: s.multipleSource,
+        growth_pct: s.growthPct,
+        growth_multiplier: s.growthMult,
+        maturity_multiplier: s.maturityMult,
+        age_days: s.age,
+      },
+      farm_steps: steps.map(stepText),
+      launch_odds: rate,
+      odds_bucket: bucket,
+      farm_hours: hours,
+      net_per_hour_usd: Math.max(1, Math.round((s.implied * rate) / hours)),
+      verdict: 'WAIT' as Verdict,
+    };
+  });
+  const medianNetPerHour = median(rows.map((r) => r.net_per_hour_usd));
+  for (const r of rows) {
+    r.verdict = r.launch_odds >= ODDS_FARM_MIN && r.net_per_hour_usd >= medianNetPerHour ? 'FARM' : 'WAIT';
+  }
+  return rows;
 }
 
 // ---------------------------------------------------------------- farm plans
@@ -787,6 +1050,11 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     farm_steps: row.farm_steps,
+    launch_odds: row.launch_odds,
+    odds_bucket: row.odds_bucket,
+    farm_hours: row.farm_hours,
+    net_per_hour_usd: row.net_per_hour_usd,
+    verdict: row.verdict,
   };
 }
 
@@ -806,6 +1074,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     .filter(([, v]) => v.n >= model.min_comps)
     .map(([category, v]) => ({ category, comps: v.n, median_multiple: round4(v.median) }))
     .sort((a, b) => b.median_multiple - a.median_multiple || (a.category < b.category ? -1 : 1));
+  const odds = buildLaunchOdds(snapshot);
+  const validation = leaveOneOutValidation(snapshot, model);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -822,6 +1092,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     rows: board.map(radarRow),
     live,
     set_aside: setAside,
+    odds_buckets: odds.buckets,
+    odds_overall_rate: odds.overall_rate,
+    odds_overall_n: odds.overall_n,
+    odds_overall_launched: odds.overall_launched,
+    verdict_median_net_per_hour_usd: Math.round(median(board.map((r) => r.net_per_hour_usd))),
+    validation,
   };
   return { board, radar };
 }
@@ -890,6 +1166,11 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (r.farm_steps.length < 3 || r.farm_steps.length > 12) return `${r.slug} has ${r.farm_steps.length} farm steps`;
     for (const s of r.farm_steps) if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} characters`;
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
+    if (typeof r.launch_odds !== 'number' || r.launch_odds < 0 || r.launch_odds > 1) return `${r.slug} has launch odds ${r.launch_odds}`;
+    if (typeof r.farm_hours !== 'number' || !(r.farm_hours > 0)) return `${r.slug} has farm hours ${r.farm_hours}`;
+    if (!Number.isSafeInteger(r.net_per_hour_usd) || r.net_per_hour_usd <= 0) return `${r.slug} has net per hour ${r.net_per_hour_usd}`;
+    if (r.verdict !== 'FARM' && r.verdict !== 'WAIT') return `${r.slug} has verdict ${r.verdict}`;
+    if (typeof r.odds_bucket !== 'string' || r.odds_bucket.length === 0) return `${r.slug} has no odds bucket`;
   }
   return null;
 }

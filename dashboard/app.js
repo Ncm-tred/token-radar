@@ -10,7 +10,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, gw: null, mr: null };
 
   function fmtUsd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -31,12 +31,15 @@
   function fmtMult(n) { return (Math.round(n * 10000) / 10000).toFixed(4).replace(/0+$/, '').replace(/\.$/, '.0'); }
 
   // The model in one function: the page recomputes a row from the snapshot
-  // figures and checks the number board.json carries.
-  function impliedOf(row, model) {
+  // figures and checks the number board.json carries. The sandbox passes
+  // different weights; without them it is the published model.
+  function impliedOf(row, model, ow) {
+    var gw = ow && ow.gw !== undefined ? ow.gw : model.growth_weight;
+    var mr = ow && ow.mr !== undefined ? ow.mr : model.maturity_range;
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
-    var growthMult = 1 + (growth / 100) * model.growth_weight;
+    var growthMult = 1 + (growth / 100) * gw;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
-    var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+    var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * mr;
     return Math.max(1, Math.round(row.tvl_usd * row.category_multiple * growthMult * maturity));
   }
 
@@ -100,6 +103,9 @@
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'multiple') { av = a.category_multiple; bv = b.category_multiple; }
+      else if (key === 'odds') { av = a.launch_odds; bv = b.launch_odds; }
+      else if (key === 'net') { av = a.net_per_hour_usd; bv = b.net_per_hour_usd; }
+      else if (key === 'verdict') { av = a.verdict === 'FARM' ? 1 : 0; bv = b.verdict === 'FARM' ? 1 : 0; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -205,6 +211,9 @@
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
         )),
+        el('td', { class: 'num', text: Math.round(r.launch_odds * 100) + '%' }),
+        el('td', null, el('span', { class: 'verdict ' + (r.verdict === 'FARM' ? 'farm' : 'wait'), text: r.verdict })),
+        el('td', { class: 'num', text: fmtUsd(r.net_per_hour_usd) + '/h' }),
         el('td', null, el('span', { class: 'status', text: 'no token' }))
       );
       tbody.appendChild(tr);
@@ -221,6 +230,9 @@
             sortHeader('age', 'Age'),
             sortHeader('multiple', 'Multiple'),
             sortHeader('implied', 'Implied value'),
+            sortHeader('odds', 'Odds'),
+            sortHeader('verdict', 'Verdict'),
+            sortHeader('net', 'Net/h'),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody
@@ -297,7 +309,75 @@
           el('tbody', null, compRows)
         )
       ),
-      el('p', { class: 'sub note', text: 'A protocol records no token when DefiLlama records none for it; that is a record, never proof it has none. Wrapped, staked and bridged products of tokens that already trade, centralised exchanges and versioned pools are set aside, not ranked, whatever their TVL. One dated exception: BitFi Basis is set aside because its BFI token began trading on 2026-11-20, after the 2026-11-14 snapshot — the snapshot cannot know that, but a radar built today should not rank a live token as pre-token.' })
+      el('p', { class: 'sub note', text: 'A protocol records no token when DefiLlama records none for it; that is a record, never proof it has none. Wrapped, staked and bridged products of tokens that already trade, centralised exchanges and versioned pools are set aside, not ranked, whatever their TVL. One dated exception: BitFi Basis is set aside because its BFI token began trading on 2026-11-20, after the 2026-11-14 snapshot — the snapshot cannot know that, but a radar built today should not rank a live token as pre-token.' }),
+      el('h2', { text: 'Launch odds: a cohort base rate, not a forecast' }),
+      el('p', { class: 'sub', text: 'Each row carries the share of dated, independent protocols of its age that already have a token. Independent means no exchange, no versioned pool, no wrapped/staked/bridged product, and no product of a brand whose token already trades — the board\'s own exclusion discipline. The four age buckets are the cohort\'s own age quartiles, so each holds about a quarter of the ' + DATA.odds_overall_n + ' dated protocols. Age conflates "had time to launch" with "will launch", so the number is a base rate for the cohort, never a probability that this protocol launches. Rows with no listing date use the whole cohort\'s rate of ' + Math.round(DATA.odds_overall_rate * 100) + '%.' }),
+      el('div', { class: 'table-wrap' },
+        el('table', { class: 'comps' },
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Age with no token' }), el('th', { scope: 'col', text: 'Protocols' }), el('th', { scope: 'col', text: 'Already launched' }), el('th', { scope: 'col', text: 'Base rate' }))),
+          el('tbody', null, DATA.odds_buckets.map(function (b) {
+            return el('tr', null,
+              el('td', { text: b.label }),
+              el('td', { class: 'num', text: String(b.n) }),
+              el('td', { class: 'num', text: b.launched + ' of ' + b.n }),
+              el('td', { class: 'num', text: Math.round(b.rate * 100) + '%' })
+            );
+          }))
+        )
+      ),
+      el('h2', { text: 'Verdict and net per hour' }),
+      el('p', { class: 'sub', text: 'Net per hour is implied value x odds / farm hours, where farm hours are the plan\'s own active minutes — one-off steps plus the weekly step over the hold. The hold itself is waiting, not work. The verdict is FARM when the odds are at least 1-in-2 and the net per hour is at or above the board median of ' + fmtUsd(DATA.verdict_median_net_per_hour_usd) + '/h; otherwise WAIT. ' + DATA.rows.filter(function (r) { return r.verdict === 'FARM'; }).length + ' of ' + DATA.board_size + ' rows are FARM. The verdict is a reading aid built from the same figures, not a second model — the ranking itself never changes.' }),
+      el('h2', { text: 'Validation: how wrong is the multiple?' }),
+      el('p', { class: 'sub', text: 'Leave-one-out check of the multiple leg only: each of the ' + DATA.validation.n + ' live-token protocols has its market cap predicted from its own category\'s median multiple with itself left out (same rule as the board: category median, two-comparable agreement, donor, global, clamped). The median prediction is off by a factor of ' + (Math.pow(10, DATA.validation.median_log10_error)).toFixed(1) + 'x — ' + DATA.validation.within_5x + ' of ' + DATA.validation.n + ' land within 5x, ' + DATA.validation.within_10x + ' within 10x. That is the honest size of the error, and the reason the multiple only sets the level per category: live multiples inside one category span a median ' + DATA.validation.median_within_category_spread + 'x, so no single multiple can price a protocol precisely. The order inside a category is set by TVL, which is exact. Growth and maturity multipliers are not validated here — they move the ranking, not the level.' }),
+      el('div', { class: 'table-wrap' },
+        el('table', { class: 'comps' },
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Live protocols' }), el('th', { scope: 'col', text: 'Median error (log10)' }))),
+          el('tbody', null, DATA.validation.categories.map(function (c) {
+            return el('tr', null,
+              el('td', { text: c.category }),
+              el('td', { class: 'num', text: String(c.n) }),
+              el('td', { class: 'num', text: c.median_log10_error.toFixed(3) + ' (x' + (Math.pow(10, c.median_log10_error)).toFixed(2) + ')' })
+            );
+          }))
+        )
+      ),
+      el('h2', { text: 'Model sandbox: re-rank it yourself' }),
+      el('p', { class: 'sub', text: 'Change the two weights and the board re-ranks in the page, from the same stored multiples — nothing new is invented. The published model uses growth weight ' + DATA.model.growth_weight + ' and maturity range ' + DATA.model.maturity_range + '.' }),
+      sandboxPanel()
+    );
+  }
+
+  function sandboxPanel() {
+    if (state.gw === null) state.gw = DATA.model.growth_weight;
+    if (state.mr === null) state.mr = DATA.model.maturity_range;
+    function weightSelect(current, options, label, onchange) {
+      var sel = el('select', { 'aria-label': label },
+        options.map(function (v) { return el('option', { value: String(v), text: String(v), selected: v === current ? 'selected' : null }); })
+      );
+      sel.addEventListener('change', function () { onchange(parseFloat(sel.value)); render(); });
+      return el('div', { class: 'field' }, el('label', { text: label }), sel);
+    }
+    var ranked = DATA.rows.map(function (r) { return { row: r, v: impliedOf(r, DATA.model, { gw: state.gw, mr: state.mr }) }; })
+      .sort(function (a, b) {
+        var d = b.v - a.v;
+        if (d !== 0) return d;
+        return a.row.slug < b.row.slug ? -1 : a.row.slug > b.row.slug ? 1 : 0;
+      });
+    var top = ranked.slice(0, 10);
+    var publishedTop10 = DATA.rows.slice(0, 10).map(function (r) { return r.slug; });
+    var staying = top.filter(function (t) { return publishedTop10.indexOf(t.row.slug) >= 0; }).length;
+    var publishedFirst = DATA.rows[0];
+    var firstNow = ranked.filter(function (t) { return t.row.slug === publishedFirst.slug; })[0];
+    var firstRank = ranked.indexOf(firstNow) + 1;
+    return el('div', { class: 'sandbox' },
+      el('div', { class: 'sandbox-controls' },
+        weightSelect(state.gw, [0, 0.25, 0.5, 0.75, 1], 'Growth weight', function (v) { state.gw = v; }),
+        weightSelect(state.mr, [0, 0.2, 0.4, 0.6], 'Maturity range', function (v) { state.mr = v; })
+      ),
+      el('p', { class: 'sub', text: 'Top 10 under growth weight ' + state.gw + ' and maturity range ' + state.mr + ': ' + staying + ' of the published top 10 stay in the top 10, and the published #1 (' + publishedFirst.name + ') ranks #' + firstRank + '.' }),
+      el('ol', { class: 'sandbox-top' }, top.map(function (t, i) {
+        return el('li', null, el('b', { text: t.row.name }), el('span', { class: 'sub', text: ' was #' + t.row.rank + ' — ' + fmtUsd(t.v) }));
+      }))
     );
   }
 
@@ -331,6 +411,23 @@
         el('div', { class: 'total' }, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'src', text: 'Multiple source: ' + row.multiple_source + '. Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
+    ));
+    var bucket = null;
+    (DATA.odds_buckets || []).forEach(function (b) { if (b.label === row.odds_bucket) bucket = b; });
+    var oddsNote = bucket
+      ? Math.round(row.launch_odds * 100) + '% of the ' + bucket.n + ' independent protocols aged ' + bucket.label + ' already have a token (' + bucket.launched + ' of ' + bucket.n + ').'
+      : Math.round(row.launch_odds * 100) + '% is the whole cohort base rate (' + DATA.odds_overall_launched + ' of ' + DATA.odds_overall_n + ' dated independent protocols already have a token) — this row has no listing date, so no age bucket applies.';
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Launch odds & verdict' }),
+      el('div', { class: 'equation' },
+        el('div', null, el('span', { text: 'Cohort base rate' }), el('b', { class: 'num', text: Math.round(row.launch_odds * 100) + '%' })),
+        el('div', null, el('span', { text: 'Age bucket' }), el('b', { class: 'num', text: row.odds_bucket })),
+        el('div', null, el('span', { text: 'Farm hours (active work)' }), el('b', { class: 'num', text: row.farm_hours + ' h' })),
+        el('div', null, el('span', { text: 'Net per hour' }), el('b', { class: 'num', text: fmtUsd(row.net_per_hour_usd) + '/h' })),
+        el('div', { class: 'total' }, el('span', { text: 'Verdict' }), el('b', { class: 'num', text: row.verdict }))
+      ),
+      el('p', { class: 'src', text: oddsNote + ' Odds are a cohort base rate, never a forecast for this protocol: age conflates "had time to launch" with "will launch", and a young protocol can launch tomorrow.' }),
+      el('p', { class: 'src', text: 'Net per hour = implied value x odds / farm hours. Verdict is FARM when the odds are at least 1-in-2 and the net per hour is at or above the board median of ' + fmtUsd(DATA.verdict_median_net_per_hour_usd) + '/h; otherwise WAIT. The verdict answers "farm this one?", the implied value answers "how big if it launches?".' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),

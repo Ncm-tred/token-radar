@@ -46,6 +46,58 @@ how long it takes, derived from the protocol's own category, chains,
 TVL and age. A protocol "records no token" when DefiLlama records none
 for it; that is a record, never proof it has none.
 
+## Launch odds, verdict and net per hour
+
+The board answers "should I farm this?" as well as "how big if it
+launches?". Each row carries:
+
+- **Launch odds** — the cohort base rate for its age: among the 366
+  dated, independent protocols in the snapshot (no exchange, no
+  versioned pool, no wrapped/staked/bridged product, no product of a
+  brand whose token already trades), the share that already have a
+  token, by age quartile:
+
+  | Age with no token | Protocols | Already launched | Base rate |
+  | --- | --- | --- | --- |
+  | 0–295 days | 92 | 28 | 30% |
+  | 295–562 days | 91 | 32 | 35% |
+  | 562–957 days | 91 | 47 | 52% |
+  | 957+ days | 92 | 79 | 86% |
+
+  Rows with no listing date use the whole cohort's rate of 51%.
+  The number is a base rate, never a forecast for that protocol: age
+  conflates "had time to launch" with "will launch".
+- **Net per hour** — implied value x odds / farm hours, where farm
+  hours are the plan's own active minutes (one-off steps plus the
+  weekly step over the hold; the hold itself is waiting, not work).
+  The board median is $945,455/h.
+- **Verdict** — FARM when the odds are at least 1-in-2 and the net
+  per hour is at or above the board median; otherwise WAIT. 47 of
+  187 rows are FARM. The verdict is a reading aid built from the
+  same figures, not a second model: the ranking never changes.
+
+## Validation: how wrong is the multiple?
+
+Leave-one-out check of the multiple leg only: each of the 128
+live-token protocols has its market cap predicted from its own
+category's median multiple with itself left out (same rule as the
+board: category median, two-comparable agreement, donor, global,
+clamped). The median prediction is off by a factor of 5.5x — 27 of
+128 land within 2x, 63 within 5x, 88 within 10x. That is the honest
+size of the error, and the reason the multiple only sets the level
+per category: live multiples inside one category span a median
+173x, so no single multiple can price a protocol precisely. The
+order inside a category is set by TVL, which is exact. Growth and
+maturity multipliers are not validated here — they move the ranking,
+not the level.
+
+## Model sandbox
+
+The dashboard's methodology panel has a model sandbox: change the
+growth weight and the maturity range and the board re-ranks in the
+page, from the same stored multiples. It is the reader's proof the
+ranking is robust to the weights, not tuned to one pair of them.
+
 ## Run it
 
 ```sh

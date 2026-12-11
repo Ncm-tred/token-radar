@@ -73,6 +73,15 @@ td.num, th.num { text-align: right; }
 .implied .bar i { display: block; height: 100%; background: var(--amber); }
 .status { display: inline-block; font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--blue); white-space: nowrap; }
 .status.live { color: var(--green); }
+.verdict { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.verdict.farm { color: var(--green); border-color: rgba(74, 222, 128, .5); }
+.verdict.wait { color: var(--faint); }
+.sandbox { margin-top: 4px; }
+.sandbox-controls { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.sandbox-controls .field select { min-width: 120px; }
+.sandbox-top { margin: 0; padding-left: 20px; }
+.sandbox-top li { margin-bottom: 4px; }
+.sandbox-top li b { font-weight: 600; }
 .status.aside { color: var(--amber-soft); }
 .empty { padding: 36px 24px; text-align: center; }
 .empty h2 { margin: 0 0 6px; font-size: 18px; }
