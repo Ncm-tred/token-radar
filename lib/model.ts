@@ -28,6 +28,12 @@
 // rule would have ranked those products at the top of the board by sheer TVL.
 // The protocols the rule sets aside are still shown, in the dashboard's
 // "Set aside" view, with the reason each one was set aside.
+// Fix-1 (accuracy audit, 2026-12-11): the rule also covers the Cross Chain
+// Bridge and Stablecoin Wrapper categories (Circle Gateway, USDCx) and
+// staked-token tickers in names (Valantis stHYPE Restaking). Watchlist slugs
+// are never removed by the rule: the gate demands full watchlist coverage,
+// so a watchlist slug in a set-aside category (Saturn) stays on the board
+// and is kept out of the Set aside view instead.
 
 import { readFileSync } from 'node:fs';
 
@@ -228,10 +234,27 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 /** A whole word that marks a wrapped or staked product of a token that trades. */
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
+/**
+ * A staked-token ticker inside a name: stHYPE, stETH, stSOL, wstETH. The word
+ * is the staked form of a token that already trades, so a vault or restaking
+ * product built on it is a staked product, not a launch. Checked against
+ * every snapshot name: among board rows only Valantis stHYPE Restaking
+ * matches, so the rule is precise, not a dragnet.
+ */
+const STAKED_TICKER = /\b(?:w)?st[A-Z][A-Za-z0-9]*\b/;
 /** Exchanges whose branded product is not a protocol waiting on a launch. */
 const EXCHANGES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 /** Categories that hold wrapped, staked or bridged products, not launches. */
-const WRAPPED_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+const WRAPPED_CATEGORIES = new Set([
+  'Bridge',
+  'Canonical Bridge',
+  'Cross Chain Bridge',
+  'Stablecoin Wrapper',
+  'Liquid Staking',
+  'Liquid Restaking',
+  'Restaked BTC',
+  'CEX',
+]);
 
 /** Whether a protocol records no token at all. */
 export function isPreToken(p: SnapshotProtocol): boolean {
@@ -242,6 +265,7 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 export function exclusionReason(p: SnapshotProtocol): string | null {
   if (p.category !== null && WRAPPED_CATEGORIES.has(p.category)) return `category ${p.category}: wrapped, staked or bridged products, not a launch`;
   if (WRAPPED_WORD.test(p.name)) return 'name marks a wrapped or staked product of a token that already trades';
+  if (STAKED_TICKER.test(p.name)) return 'name holds a staked-token ticker (stHYPE, stETH, ...) of a token that already trades';
   if (EXCHANGES.some((e) => p.name.startsWith(e))) return 'an exchange-branded product, not a protocol launch';
   if (VERSIONED.test(p.name)) return 'a versioned pool of another protocol';
   return null;
@@ -446,12 +470,27 @@ function gasFor(chain: string): string {
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  // The asset a position is funded with: BTC on Bitcoin, USDC everywhere
+  // else. Depositing USDC "on Bitcoin" is impossible; BTC-first rows are
+  // BTC positions (b14g, Vishwa, Bitlayer YBTC, Chain Fusion, SUBFROST).
+  const asset = chain === 'Bitcoin' ? 'BTC' : 'USDC';
+  // Bittensor runs no AMM pools: the on-chain action there is staking TAO
+  // into a subnet, not providing liquidity to a pool (dTAO).
+  if (chain === 'Bittensor') {
+    return `Stake $${capital} of TAO into a Bittensor subnet through ${name} on Bittensor and keep the stake delegated.`;
+  }
   if (c.includes('risk curator') || c.includes('onchain capital allocator') || c.includes('curator') || c.includes('allocator')) {
     return `Deposit $${capital} of USDC into a public ${name} vault on ${chain} where the protocol lists one, and keep the vault shares.`;
   }
-  if (c.includes('restak')) return `Restake $${capital} of ETH or a liquid staking token through ${name} on ${chain} and keep the restaking receipt.`;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return `Supply $${capital} of USDC to ${name} on ${chain}, then borrow 30% of it in the same app to show both sides of the market.`;
+  if (c.includes('restak')) return `Restake $${capital} of ${chain === 'Bitcoin' ? 'BTC' : 'ETH or a liquid staking token'} through ${name} on ${chain} and keep the restaking receipt.`;
+  // A CDP mints a stable asset against locked collateral; it is not a
+  // lend-and-borrow loop. The old wording told farmers to supply USDC and
+  // borrow 30% of it, which no CDP does (USDD, BIMA CDP).
+  if (c.includes('cdp') || c.includes('collateral')) {
+    return `Lock $${capital} of ${asset} as collateral in ${name} on ${chain} and mint the stable asset against it, keeping the collateral ratio above the protocol's minimum.`;
+  }
+  if (c.includes('lend')) {
+    return `Supply $${capital} of ${asset} to ${name} on ${chain}, then borrow 30% of it in the same app to show both sides of the market.`;
   }
   if (c.includes('dex') || c.includes('leveraged farm')) return `Provide $${capital} of liquidity to ${name}'s main pool on ${chain} and keep the LP position open.`;
   if (c.includes('yield aggregator') || c.includes('yield')) return `Deposit $${capital} of USDC into ${name}'s highest-TVL vault on ${chain} and keep the vault shares.`;
@@ -467,18 +506,22 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   if (c.includes('payment') || c.includes('card')) return `Spend $${capital} through ${name} on ${chain} and keep the receipts as activity.`;
   if (c.includes('chain')) return `Bridge $${capital} of USDC onto ${chain} through ${name} and use it in one app there.`;
   if (c.includes('governance')) return `Deposit $${capital} into ${name}'s incentive pool on ${chain} and vote once while the position is open.`;
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+  return `Deposit $${capital} of ${asset} into ${name} on ${chain} and keep the position open.`;
 }
 
 /** A second, different qualifying action, from the protocol's category. */
 function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
+  if (chain === 'Bittensor') {
+    return `Move half the stake to a second subnet on ${name} and confirm the delegation lands.`;
+  }
   if (c.includes('risk curator') || c.includes('onchain capital allocator') || c.includes('curator') || c.includes('allocator')) {
     return `Split a second $${Math.round(capital / 2)} across a different ${name} vault on ${chain} so the activity is not a single deposit.`;
   }
   if (c.includes('restak')) return `Delegate the restaked position to a second operator on ${name} and confirm the delegation lands.`;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Repay half the borrow on ${name} after a week, then borrow again, so the loan is active across two snapshots.`;
+  if (c.includes('cdp') || c.includes('collateral')) return `Repay part of the minted stable asset on ${name} after a week, then mint again, so the position is active across two snapshots.`;
+  if (c.includes('lend')) return `Repay half the borrow on ${name} after a week, then borrow again, so the loan is active across two snapshots.`;
   if (c.includes('dex') || c.includes('leveraged farm')) return `Add liquidity to a second ${name} pool on ${chain} with a different pair.`;
   if (c.includes('yield aggregator') || c.includes('yield')) return `Move half the deposit into a second ${name} vault with a different strategy.`;
   if (c.includes('bridge')) return `Bridge a smaller amount back through ${name} so the round trip is recorded.`;
@@ -571,9 +614,9 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 }
 
 /** The set-aside pre-token protocols, by TVL, with the reason each is not a launch. */
-export function setAsideRows(snapshot: Snapshot): SetAsideRow[] {
+export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new Set()): SetAsideRow[] {
   return snapshot.protocols
-    .filter((p) => isPreToken(p) && exclusionReason(p) !== null)
+    .filter((p) => isPreToken(p) && exclusionReason(p) !== null && !excludeSlugs.has(p.slug))
     .sort((a, b) => b.tvl_usd - a.tvl_usd)
     .slice(0, SET_ASIDE_ROWS)
     .map((p) => ({
@@ -613,7 +656,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const comps = buildComparables(snapshot);
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
-  const setAside = setAsideRows(snapshot);
+  // A watchlist slug stays on the board even when its category is set aside
+  // (Saturn is a Stablecoin Wrapper and on the watchlist), so the Set aside
+  // view must not list it a second time: it shows only excluded records
+  // that are not on the board.
+  const boardSlugs = new Set(board.map((r) => r.slug));
+  const setAside = setAsideRows(snapshot, boardSlugs);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const comparables: ComparableRow[] = [...comps.byCategory.entries()]
     .filter(([, v]) => v.n >= model.min_comps)
