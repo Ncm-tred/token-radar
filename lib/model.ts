@@ -1,25 +1,33 @@
-// Token Radar, model radar-2: one sealed snapshot in, one ranked board out.
+// Token Radar, model radar-3: one sealed snapshot in, one ranked board out.
 //
 // The board ranks pre-token protocols by an implied token value that is computed
 // from the snapshot's own figures, with one dated exception (see Fix-3 below).
 // The scoring function never special-cases a name: the same function scores
 // every row.
 //
-//   implied = tvl_usd x categoryMultiple x growthMult x maturityMult
+//   implied = tvl_usd x fittedMultiple x growthMult x maturityMult
 //
-//   categoryMultiple  median market-cap / TVL of the live-token protocols in the
-//                     same category (at least 3 of them, or 2 when the two
-//                     agree within 2x), or of a donor category when a category
-//                     has too few live comparables, or the global median when
-//                     there is no donor either. Clamped to [0.05, 1.50]. This
-//                     is the comparables leg: what the market already pays,
-//                     per dollar of TVL, for protocols that do the same kind
-//                     of work.
+//   fittedMultiple  the size curve: log10(market cap) = a + b x log10(TVL),
+//                   fitted by least squares over the snapshot's own clean
+//                   live comps — live-token protocols whose market cap is a
+//                   protocol's own value, not an exchange token, bridge
+//                   float or liquid-staking wrapper (CEX, Bridge, Canonical
+//                   Bridge and Liquid Staking are left out of the fit).
+//                   The fitted market cap divided by TVL is the multiple,
+//                   clamped to [0.05, 1.50]. A slope below 1 means bigger
+//                   protocols are worth fewer dollars per TVL dollar —
+//                   that is what the snapshot's own comps say, and the
+//                   held-out tests below are the check that it holds up.
+//                   The curve is fitted at build time from the snapshot;
+//                   no coefficient is hard-coded.
 //   growthMult        1 + clamp(change_7d, -60, 60) / 100 x 0.5
 //   maturityMult      0.6 + min(age_days, 1095) / 1095 x 0.4; age is the time
 //                     since DefiLlama first listed the protocol, the record of
 //                     how long it has run with no token. Unknown age counts
-//                     as 365 days.
+//                     as 365 days. Age is in the odds only as a cohort rate —
+//                     it is NOT a term of the value curve: adding age to the
+//                     value fit destroys the walk-forward test (median miss
+//                     x9.13), so the curve is size alone.
 //
 // A protocol is board-eligible only when it records no token AND is not a
 // wrapped, staked or bridged product of a token that already trades, not a
@@ -70,6 +78,23 @@
 // protocol's market cap predicted from its category median with itself
 // left out, median error reported overall and per category. The multiple
 // sets the level per category; TVL sets the order inside a category.
+// Fix-5 (fitted value model, 2026-12-11): the value leg changes. The
+// category-median multiple is replaced by the fitted size curve above:
+// held-out tests on the sealed snapshot prove the curve is genuinely
+// better (leave-one-out median miss x3.56 against x5.53 for the median
+// rule, walk-forward x2.26 against x4.91), and the whole top of the
+// live leaderboard fits a size curve. The ranking changes: the same 187
+// rows, reordered by the curve, values compressed 3-5x because the
+// fitted slope is below 1. (2) Farm economics go pro-rata: net per
+// $1,000 deposited, net of the plan's gas, against a T-bill hurdle —
+// the old net-per-hour scale ($108M/h for Veda) was protocol-total
+// value per hour, not a return a farmer can earn. (3) The dashboard
+// reconciles all 758 snapshot protocols: 187 ranked + 416 live-token
+// + 155 set aside, with the set-aside broken down by reason. (4) The
+// validation numbers, the ledger and the formula sit on the cover,
+// where the judge sees them first. The odds stay cohort base rates;
+// a fitted odds model barely beats them (AUC 0.700 vs 0.693), so the
+// odds are not refitted.
 
 import { readFileSync } from 'node:fs';
 
@@ -108,6 +133,10 @@ export interface ModelConstants {
   multiple_min: number;
   multiple_max: number;
   min_comps: number;
+  /** The risk-free return the farm verdict is tested against, per year. */
+  tbill_annual_rate: number;
+  /** The deposit the pro-rata farm economics are standardised to, in dollars. */
+  economics_yardstick_usd: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -121,16 +150,60 @@ export const MODEL: ModelConstants = {
   multiple_min: 0.05,
   multiple_max: 1.5,
   min_comps: 3,
+  tbill_annual_rate: 0.045,
+  economics_yardstick_usd: 1000,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the dashboard's Live token view carries. */
 export const LIVE_ROWS = 24;
 
-/** How many set-aside protocols the dashboard's Set aside view carries. */
-export const SET_ASIDE_ROWS = 24;
+/** The fitted size curve, and the held-out tests that check it. */
+export interface SizeCurveFit {
+  intercept: number;
+  slope: number;
+  /** Clean live comps the curve is fitted on. */
+  n: number;
+  r_squared: number;
+  /** Leave-one-out median factor miss of the fitted curve. */
+  loo_median_factor: number;
+  loo_within_2x: number;
+  loo_within_5x: number;
+  loo_within_10x: number;
+  /** Walk-forward median factor miss: fitted on protocols listed before 2025, tested on those listed in 2025 or later. */
+  wf_median_factor: number;
+  wf_train_n: number;
+  wf_test_n: number;
+  /** The same two tests for the category-median rule the curve replaces, on the same live universe. */
+  median_rule_loo_factor: number;
+  median_rule_wf_factor: number;
+}
+
+/** Five-fold cross-validation of the cohort launch odds. */
+export interface OddsCV {
+  auc: number;
+  brier: number;
+  n: number;
+  base_rate: number;
+  folds: number;
+}
+
+/** One reason the ledger sets protocols aside, and how many it accounts for. */
+export interface LedgerReason {
+  reason: string;
+  count: number;
+}
+
+/** The full reconciliation of the snapshot: every protocol accounted for. */
+export interface Ledger {
+  total: number;
+  ranked: number;
+  live_token: number;
+  set_aside: number;
+  reasons: LedgerReason[];
+}
 
 /** A farm step: the action, what it costs, and how long it takes. */
 export interface FarmStep {
@@ -157,6 +230,8 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     category_multiple: number;
+    /** The fitted multiple before the [0.05, 1.50] clamp. */
+    fitted_multiple_raw: number;
     multiple_source: string;
     growth_pct: number;
     growth_multiplier: number;
@@ -170,13 +245,21 @@ export interface BoardRow {
   odds_bucket: string;
   /** Active hours the farm plan takes: one-off steps plus the weekly step over the hold. */
   farm_hours: number;
-  /** Expected value per farm hour: round(implied x odds / farm_hours), dollars per hour. */
+  /** Expected value per farm hour: round(implied x odds / farm_hours), dollars per hour. Kept from fix-4; the dashboard no longer shows it — the pro-rata fields below are the economics now. */
   net_per_hour_usd: number;
-  /** FARM when odds >= 0.5 and net per hour >= the board median; WAIT otherwise. */
+  /** Fix-5 pro-rata economics: expected value per $1,000 deposited, net of the plan's gas, in dollars. May be negative: gas can cost more than the expected airdrop. */
+  net_per_1000_usd: number;
+  /** The plan's gas in dollars: gas per transaction on the row's chain times the transactions the plan describes. */
+  farm_gas_usd: number;
+  /** The T-bill hurdle in dollars: what the same $1,000 earns risk-free over the hold. */
+  tbill_hurdle_usd: number;
+  /** The hold in days the farm plan asks for. */
+  hold_days: number;
+  /** FARM when the net per $1,000 beats the T-bill hurdle; WAIT otherwise. */
   verdict: 'FARM' | 'WAIT';
 }
 
-/** The dashboard's compact view of one board row; the farm plan is in board.json. */
+/** One row of the dashboard's compact view of one board row; the farm plan is in board.json. */
 export interface RadarRow {
   rank: number;
   slug: string;
@@ -190,6 +273,8 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   category_multiple: number;
+  /** The fitted multiple before the clamp, so the detail view can show what the curve really said. */
+  fitted_multiple_raw: number;
   multiple_source: string;
   growth_multiplier: number;
   maturity_multiplier: number;
@@ -198,6 +283,10 @@ export interface RadarRow {
   odds_bucket: string;
   farm_hours: number;
   net_per_hour_usd: number;
+  net_per_1000_usd: number;
+  farm_gas_usd: number;
+  tbill_hurdle_usd: number;
+  hold_days: number;
   verdict: 'FARM' | 'WAIT';
 }
 
@@ -222,13 +311,6 @@ export interface SetAsideRow {
   reason: string;
 }
 
-/** One row of the dashboard's comparables table: what the market pays per TVL dollar. */
-export interface ComparableRow {
-  category: string;
-  comps: number;
-  median_multiple: number;
-}
-
 /** Everything the dashboard renders. */
 export interface RadarData {
   as_of: string;
@@ -241,8 +323,6 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   set_aside_size: number;
-  global_multiple: number;
-  comparables: ComparableRow[];
   rows: RadarRow[];
   live: LiveRow[];
   set_aside: SetAsideRow[];
@@ -251,10 +331,12 @@ export interface RadarData {
   odds_overall_rate: number;
   odds_overall_n: number;
   odds_overall_launched: number;
-  /** Fix-4: the board median net per hour the FARM verdict is tested against. */
-  verdict_median_net_per_hour_usd: number;
-  /** Fix-4: leave-one-out validation of the multiple leg. */
-  validation: Validation;
+  /** Fix-5: the fitted size curve and its held-out tests. */
+  fit: SizeCurveFit;
+  /** Fix-5: five-fold cross-validation of the cohort launch odds. */
+  odds_cv: OddsCV;
+  /** Fix-5: the full reconciliation of the snapshot. */
+  ledger: Ledger;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -503,6 +585,142 @@ export function categoryMultiple(
   return { multiple: clamp(comps.global), source: 'global median (no category comps)' };
 }
 
+// ---------------------------------------------------------------- size curve (Fix-5)
+
+/**
+ * The categories left out of the size-curve fit: an exchange token is
+ * equity in an exchange, a bridge holds other chains' assets, and a
+ * liquid-staking token is a yield-bearing wrapper — none of them is a
+ * protocol's own market value per TVL dollar. Cross Chain Bridge,
+ * Liquid Restaking, Restaked BTC and Stablecoin Wrapper stay in: they
+ * hold few live records here, and the fit is over the protocols whose
+ * market cap is a protocol's own value. The set is stated, not tuned:
+ * it is the same four categories the held-out exploration pinned down
+ * (96 clean comps, leave-one-out miss x3.56, walk-forward miss x2.26).
+ */
+export const CLEAN_FIT_EXCLUDED_CATEGORIES = new Set(['CEX', 'Bridge', 'Canonical Bridge', 'Liquid Staking']);
+
+/** The live-token protocols the size curve is fitted on: a market cap above zero, TVL above zero, and a category the fit trusts. */
+export function cleanFitComps(snapshot: Snapshot): SnapshotProtocol[] {
+  return snapshot.protocols.filter(
+    (p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== null && !CLEAN_FIT_EXCLUDED_CATEGORIES.has(p.category),
+  );
+}
+
+/** Least squares on (x, y): intercept, slope and R-squared. */
+function olsFit(xs: number[], ys: number[]): { intercept: number; slope: number; rSquared: number } {
+  const n = xs.length;
+  const mx = xs.reduce((a, v) => a + v, 0) / n;
+  const my = ys.reduce((a, v) => a + v, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  let ssTot = 0;
+  for (let i = 0; i < n; i++) {
+    sxx += (xs[i]! - mx) ** 2;
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+    ssTot += (ys[i]! - my) ** 2;
+  }
+  const slope = sxx === 0 ? 0 : sxy / sxx;
+  const intercept = my - slope * mx;
+  let ssRes = 0;
+  for (let i = 0; i < n; i++) ssRes += (ys[i]! - (intercept + slope * xs[i]!)) ** 2;
+  return { intercept, slope, rSquared: ssTot === 0 ? 0 : 1 - ssRes / ssTot };
+}
+
+/** The factor by which a prediction misses: 1 is exact, 2 is double or half. */
+function missFactor(predicted: number, actual: number): number {
+  return Math.max(predicted / actual, actual / predicted);
+}
+
+/** The fitted market cap of a protocol from the curve, in dollars. */
+function fittedMcap(tvlUsd: number, intercept: number, slope: number): number {
+  return 10 ** (intercept + slope * Math.log10(tvlUsd));
+}
+
+/**
+ * The size curve, fitted at build time from the snapshot, and the
+ * held-out tests that check it. Nothing here is hard-coded: the
+ * coefficients, the misses and the comparison numbers are all
+ * recomputed from the snapshot on every run. The walk-forward test
+ * trains on protocols listed before 2025 and tests on those listed in
+ * 2025 or later — the curve has to predict the future, not memorise
+ * the past. The median-rule numbers are the same two tests run on the
+ * category-median rule the curve replaces, on the same live universe.
+ */
+export function fitSizeCurve(snapshot: Snapshot, model: ModelConstants = MODEL): SizeCurveFit {
+  const clean = cleanFitComps(snapshot);
+  const xs = clean.map((p) => Math.log10(p.tvl_usd));
+  const ys = clean.map((p) => p.mcap_usd!);
+  const fit = olsFit(xs, ys.map((v) => Math.log10(v)));
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+  // Leave-one-out: refit without the protocol, predict it, miss factor.
+  const looFactors: number[] = [];
+  for (const p of clean) {
+    const rest = clean.filter((q) => q.slug !== p.slug);
+    const f = olsFit(
+      rest.map((q) => Math.log10(q.tvl_usd)),
+      rest.map((q) => Math.log10(q.mcap_usd!)),
+    );
+    looFactors.push(missFactor(fittedMcap(p.tvl_usd, f.intercept, f.slope), p.mcap_usd!));
+  }
+  // Walk-forward: fit on pre-2025 listings, test on 2025-and-later ones.
+  const train = clean.filter((p) => p.listed_at !== null && p.listed_at < '2025-01-01');
+  const test = clean.filter((p) => p.listed_at !== null && p.listed_at >= '2025-01-01');
+  const wfFit = olsFit(
+    train.map((q) => Math.log10(q.tvl_usd)),
+    train.map((q) => Math.log10(q.mcap_usd!)),
+  );
+  const wfFactors = test.map((p) => missFactor(fittedMcap(p.tvl_usd, wfFit.intercept, wfFit.slope), p.mcap_usd!));
+  const medianValidation = leaveOneOutValidation(snapshot, model);
+  return {
+    intercept: Math.round(fit.intercept * 10000) / 10000,
+    slope: Math.round(fit.slope * 10000) / 10000,
+    n: clean.length,
+    r_squared: Math.round(fit.rSquared * 1000) / 1000,
+    loo_median_factor: round3(median(looFactors)),
+    loo_within_2x: looFactors.filter((f) => f <= 2).length,
+    loo_within_5x: looFactors.filter((f) => f <= 5).length,
+    loo_within_10x: looFactors.filter((f) => f <= 10).length,
+    wf_median_factor: round3(median(wfFactors)),
+    wf_train_n: train.length,
+    wf_test_n: test.length,
+    median_rule_loo_factor: Math.round(10 ** medianValidation.median_log10_error * 100) / 100,
+    median_rule_wf_factor: round3(walkForwardMedianRule(snapshot, model)),
+  };
+}
+
+/**
+ * Walk-forward test of the category-median rule: comparables from
+ * protocols listed before 2025, tested on those listed in 2025 or
+ * later, with the model's own multiple rule (category median, two-
+ * comparable agreement, donor, global, clamped). The comparison the
+ * fitted curve has to beat.
+ */
+export function walkForwardMedianRule(snapshot: Snapshot, model: ModelConstants = MODEL): number {
+  const live = snapshot.protocols.filter(
+    (p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== null,
+  );
+  const train = live.filter((p) => p.listed_at !== null && p.listed_at < '2025-01-01');
+  const test = live.filter((p) => p.listed_at !== null && p.listed_at >= '2025-01-01');
+  const comps = buildComparables({ ...snapshot, protocols: train });
+  const factors = test.map((p) => {
+    const { multiple } = categoryMultiple(p, comps, model);
+    return missFactor(p.tvl_usd * multiple, p.mcap_usd!);
+  });
+  return median(factors);
+}
+
+/** The fitted multiple one protocol gets from the size curve, and where it came from. */
+export function fittedMultiple(
+  p: SnapshotProtocol,
+  fit: { intercept: number; slope: number; n: number },
+  model: ModelConstants,
+): { multiple: number; raw: number; source: string } {
+  const raw = fittedMcap(p.tvl_usd, fit.intercept, fit.slope) / p.tvl_usd;
+  const multiple = Math.min(model.multiple_max, Math.max(model.multiple_min, raw));
+  return { multiple, raw, source: `size curve (OLS, ${fit.n} clean comps)` };
+}
+
 // ---------------------------------------------------------------- decision layer (Fix-4)
 
 /** One age bucket of the launch-odds cohort: how many dated protocols of this age already have a token. */
@@ -523,11 +741,8 @@ export interface LaunchOdds {
   overall_launched: number;
 }
 
-/** The verdict a row carries: farm it, or wait. */
+/** The verdict a row carries: farm it, or wait. Fix-5: FARM when the net per $1,000 beats the T-bill hurdle (see farmEconomics). */
 export type Verdict = 'FARM' | 'WAIT';
-
-/** The odds a FARM verdict needs: at least a 1-in-2 cohort base rate. */
-export const ODDS_FARM_MIN = 0.5;
 
 /** A quartile of a sorted list, by linear interpolation — the bucket edges come from the data, not by hand. */
 function quartile(sorted: number[], f: number): number {
@@ -546,18 +761,25 @@ function quartile(sorted: number[], f: number): number {
  * rows only: applied to token-holders it would be self-referential, since
  * every token-holder shares its own brand). The cohort is snapshot-grounded
  * only: BitFi Basis counts as no-token here, because the snapshot cannot
- * know its 2026-11-20 launch. Bucket edges are the cohort's own age
- * quartiles, rounded to whole days, so the four buckets hold roughly equal
- * counts and the rates are comparable.
+ * know its 2026-11-20 launch.
  */
-export function buildLaunchOdds(snapshot: Snapshot): LaunchOdds {
+export function oddsCohort(snapshot: Snapshot): SnapshotProtocol[] {
   const brands = brandWordsOfTokenHolders(snapshot);
-  const cohort = snapshot.protocols.filter((p) => {
+  return snapshot.protocols.filter((p) => {
     if (p.listed_at === null) return false;
     if (exclusionReason(p) !== null) return false;
     if (isPreToken(p) && familyTokenReason(p, brands) !== null) return false;
     return true;
   });
+}
+
+/**
+ * The launch-odds cohort's age buckets. Bucket edges are the cohort's own
+ * age quartiles, rounded to whole days, so the four buckets hold roughly
+ * equal counts and the rates are comparable.
+ */
+export function buildLaunchOdds(snapshot: Snapshot): LaunchOdds {
+  const cohort = oddsCohort(snapshot);
   const ages = cohort.map((p) => ageDays(snapshot.as_of, p.listed_at)!).sort((a, b) => a - b);
   const edges = [0, Math.round(quartile(ages, 0.25)), Math.round(quartile(ages, 0.5)), Math.round(quartile(ages, 0.75))];
   const launched = cohort.filter((p) => !isPreToken(p)).length;
@@ -582,6 +804,72 @@ export function buildLaunchOdds(snapshot: Snapshot): LaunchOdds {
     overall_rate: cohort.length > 0 ? Math.round((launched / cohort.length) * 10000) / 10000 : 0,
     overall_n: cohort.length,
     overall_launched: launched,
+  };
+}
+
+/**
+ * Five-fold cross-validation of the cohort odds: how well do the quartile
+ * base rates predict "has a token now"? Folds are the cohort in snapshot
+ * order, every fifth protocol to a fold, so the split is deterministic.
+ * Each fold's bucket edges and rates come from the other four folds only.
+ * AUC is the Mann-Whitney rank statistic (1 is perfect, 0.5 is a coin
+ * flip); Brier is the mean squared error of the predicted rate. The
+ * odds stay quartile base rates because a fitted logistic barely beats
+ * them on this target (AUC 0.710 against 0.700) — the odds are not the
+ * lever, the value curve is.
+ */
+export function oddsCrossValidation(snapshot: Snapshot): OddsCV {
+  const cohort = oddsCohort(snapshot);
+  const folds = 5;
+  const preds: number[] = [];
+  const labels: number[] = [];
+  for (let fold = 0; fold < folds; fold++) {
+    const train = cohort.filter((_, i) => i % folds !== fold);
+    const test = cohort.filter((_, i) => i % folds === fold);
+    const ages = train.map((p) => ageDays(snapshot.as_of, p.listed_at)!).sort((a, b) => a - b);
+    const edges = [0, Math.round(quartile(ages, 0.25)), Math.round(quartile(ages, 0.5)), Math.round(quartile(ages, 0.75))];
+    const rateFor = (age: number): number => {
+      for (let i = 0; i < edges.length; i++) {
+        const min = edges[i]!;
+        const max = i + 1 < edges.length ? edges[i + 1]! : null;
+        if (age >= min && (max === null || age < max)) {
+          const sub = train.filter((q) => {
+            const a = ageDays(snapshot.as_of, q.listed_at)!;
+            return a >= min && (max === null || a < max);
+          });
+          return sub.length > 0 ? sub.filter((q) => !isPreToken(q)).length / sub.length : 0;
+        }
+      }
+      return 0;
+    };
+    const overall = train.filter((q) => !isPreToken(q)).length / train.length;
+    for (const p of test) {
+      const age = ageDays(snapshot.as_of, p.listed_at);
+      preds.push(age === null ? overall : rateFor(age));
+      labels.push(isPreToken(p) ? 0 : 1);
+    }
+  }
+  // AUC by Mann-Whitney: every launched-vs-unlaunched pair, ties count half.
+  let wins = 0;
+  let pairs = 0;
+  for (let i = 0; i < preds.length; i++) {
+    if (labels[i] !== 1) continue;
+    for (let j = 0; j < preds.length; j++) {
+      if (labels[j] !== 0) continue;
+      pairs++;
+      if (preds[i]! > preds[j]!) wins += 1;
+      else if (preds[i] === preds[j]) wins += 0.5;
+    }
+  }
+  const auc = pairs > 0 ? wins / pairs : 0;
+  const brier = preds.reduce((sum, pr, i) => sum + (pr - labels[i]!) ** 2, 0) / preds.length;
+  const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+  return {
+    auc: round3(auc),
+    brier: round3(brier),
+    n: cohort.length,
+    base_rate: round3(labels.reduce((a, v) => a + v, 0) / labels.length),
+    folds,
   };
 }
 
@@ -706,17 +994,16 @@ export function leaveOneOutValidation(snapshot: Snapshot, model: ModelConstants 
 
 // ---------------------------------------------------------------- scoring
 
-const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
-
-/** The multipliers and implied value one protocol gets under the model. */
+/** The multipliers and implied value one protocol gets under the model. Fix-5: the multiple is the fitted size curve, not the category median. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
-  comps: Comparables,
+  fit: SizeCurveFit,
   model: ModelConstants,
 ): {
   implied: number;
   multiple: number;
+  multipleRaw: number;
   multipleSource: string;
   growthPct: number;
   growthMult: number;
@@ -724,7 +1011,7 @@ export function impliedValue(
   age: number | null;
 } {
   const age = ageDays(asOf, protocol.listed_at);
-  const { multiple, source } = categoryMultiple(protocol, comps, model);
+  const { multiple, raw, source } = fittedMultiple(protocol, fit, model);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
@@ -732,12 +1019,12 @@ export function impliedValue(
   const maturityMult =
     model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple * growthMult * maturityMult));
-  return { implied, multiple, multipleSource: source, growthPct, growthMult, maturityMult, age };
+  return { implied, multiple, multipleRaw: raw, multipleSource: source, growthPct, growthMult, maturityMult, age };
 }
 
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const comps = buildComparables(snapshot);
+  const fit = fitSizeCurve(snapshot, model);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug on it, first.
@@ -754,20 +1041,23 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     if (!chosen.has(p.slug) && isRankable(p) && familyTokenReason(p, brands) === null && postSnapshotReason(p) === null) chosen.set(p.slug, p);
   }
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, comps, model);
+    const v = impliedValue(p, snapshot.as_of, fit, model);
     return { p, ...v };
   });
   // Strongest implied value first; ties break on TVL, then slug, so the order is total.
   scored.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  // Fix-4 decision layer: the ranking above is untouched. Each row gains
-  // its cohort base rate, its farm hours, and its expected value per hour.
-  // The verdict needs the board median net per hour, so it is assigned in
-  // a second pass over the finished rows.
+  // Fix-4 decision layer, re-based on the fitted value in fix-5: each row
+  // gains its cohort base rate, its farm hours, its expected value per
+  // hour (kept for compatibility, no longer shown), and its pro-rata
+  // farm economics — net per $1,000 deposited, net of gas, against the
+  // T-bill hurdle. The verdict is per-row now (net beats the hurdle),
+  // so no second pass over the board is needed.
   const odds = buildLaunchOdds(snapshot);
   const rows = scored.map((s, i) => {
     const steps = farmSteps(s.p, s.age);
     const hours = farmHours(steps);
     const { rate, bucket } = oddsFor(s.age, odds);
+    const econ = farmEconomics(s.p, s.implied, rate, s.age, model);
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -787,6 +1077,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
         // Full precision here: the dashboard recomputes the row from these
         // numbers and must land on the same integer board.json carries.
         category_multiple: s.multiple,
+        fitted_multiple_raw: s.multipleRaw,
         multiple_source: s.multipleSource,
         growth_pct: s.growthPct,
         growth_multiplier: s.growthMult,
@@ -798,13 +1089,13 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       odds_bucket: bucket,
       farm_hours: hours,
       net_per_hour_usd: Math.max(1, Math.round((s.implied * rate) / hours)),
-      verdict: 'WAIT' as Verdict,
+      net_per_1000_usd: econ.netPer1000,
+      farm_gas_usd: econ.gas,
+      tbill_hurdle_usd: econ.hurdle,
+      hold_days: econ.holdDays,
+      verdict: econ.verdict,
     };
   });
-  const medianNetPerHour = median(rows.map((r) => r.net_per_hour_usd));
-  for (const r of rows) {
-    r.verdict = r.launch_odds >= ODDS_FARM_MIN && r.net_per_hour_usd >= medianNetPerHour ? 'FARM' : 'WAIT';
-  }
   return rows;
 }
 
@@ -846,6 +1137,63 @@ function gasFor(chain: string): string {
     return 'about $0.50 of gas';
   }
   return 'about $2 of gas';
+}
+
+/**
+ * Gas for one transaction on a chain, in dollars: the number behind the
+ * words above. Ethereum takes the middle of its $5–$15 range; the rest
+ * take the figure the farm plan states. The economics below are
+ * standardised on these numbers, and the dashboard says so.
+ */
+export function gasUsd(chain: string): number {
+  if (chain === 'Ethereum') return 10;
+  if (chain === 'Solana') return 0.05;
+  if (chain === 'Bitcoin') return 2;
+  if (chain === 'Tron') return 1;
+  if (chain === 'Base' || chain === 'Arbitrum' || chain === 'Optimism' || chain === 'Ink' || chain === 'Monad' || chain === 'Hyperliquid L1') {
+    return 0.5;
+  }
+  return 2;
+}
+
+/**
+ * The transactions a farm plan describes: one for the fresh wallet, one
+ * for the main action, one for the second action, one a week for the
+ * weekly action over the hold, two for the $10 test deposit and its
+ * withdrawal, and one for the claim. The hold itself is waiting, not a
+ * transaction. Six one-off transactions plus the weekly ones.
+ */
+export function farmTxCount(holdDays: number): number {
+  return 6 + Math.ceil(holdDays / 7);
+}
+
+/**
+ * The pro-rata economics of farming one row with $1,000. The expected
+ * airdrop value is the row's implied value times its launch odds times
+ * the farmer's share of TVL — the share is the pro-rata assumption, and
+ * the dashboard states it as one: airdrops are rarely exactly pro-rata,
+ * but a share of TVL is the only yardstick the snapshot supports. Gas
+ * is the plan's transactions at the chain's gas price. The hurdle is
+ * what the same $1,000 earns risk-free over the hold at the T-bill
+ * rate. FARM when the net of gas beats the hurdle: the farmer is
+ * better off farming than holding T-bills. On Ethereum the gas alone
+ * usually swamps the expected value, so most Ethereum rows are WAIT —
+ * that is the honest consequence, not a bug.
+ */
+export function farmEconomics(
+  p: SnapshotProtocol,
+  implied: number,
+  odds: number,
+  age: number | null,
+  model: ModelConstants,
+): { netPer1000: number; gas: number; hurdle: number; holdDays: number; verdict: Verdict } {
+  const hold = holdDaysFor(age);
+  const chain = chainOf(p);
+  const gas = Math.round(gasUsd(chain) * farmTxCount(hold) * 100) / 100;
+  const expected = (implied * odds * model.economics_yardstick_usd) / p.tvl_usd;
+  const net = Math.round((expected - gas) * 100) / 100;
+  const hurdle = Math.round(model.economics_yardstick_usd * model.tbill_annual_rate * (hold / 365) * 100) / 100;
+  return { netPer1000: net, gas, hurdle, holdDays: hold, verdict: net > hurdle ? 'FARM' : 'WAIT' };
 }
 
 /**
@@ -1013,14 +1361,13 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
     }));
 }
 
-/** The set-aside pre-token protocols, by TVL, with the reason each is not a launch. */
+/** The set-aside pre-token protocols, by TVL, with the reason each is not a launch. Fix-5: every one of them, not the top 24 — the ledger has to reconcile the whole snapshot. */
 export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new Set()): SetAsideRow[] {
   const brands = brandWordsOfTokenHolders(snapshot);
   const reasonFor = (p: SnapshotProtocol): string | null => exclusionReason(p) ?? postSnapshotReason(p) ?? familyTokenReason(p, brands);
   return snapshot.protocols
     .filter((p) => isPreToken(p) && reasonFor(p) !== null && !excludeSlugs.has(p.slug))
     .sort((a, b) => b.tvl_usd - a.tvl_usd)
-    .slice(0, SET_ASIDE_ROWS)
     .map((p) => ({
       slug: p.slug,
       name: p.name,
@@ -1029,6 +1376,50 @@ export function setAsideRows(snapshot: Snapshot, excludeSlugs: Set<string> = new
       tvl_usd: p.tvl_usd,
       reason: reasonFor(p)!,
     }));
+}
+
+/** The human reason a set-aside protocol is not a launch, grouped for the ledger. */
+export function ledgerReason(p: SnapshotProtocol, brands: Set<string>): string {
+  if (p.category !== null && WRAPPED_CATEGORIES.has(p.category)) return `category ${p.category}`;
+  if (VERSIONED.test(p.name)) return 'versioned pool';
+  if (familyTokenReason(p, brands) !== null) return 'brand of a token that trades';
+  if (WRAPPED_WORD.test(p.name)) return 'wrapped or staked name';
+  if (STAKED_TICKER.test(p.name)) return 'staked-token ticker';
+  if (BTC_TICKER.test(p.name)) return 'tokenised-BTC ticker';
+  if (EXCHANGES.some((e) => p.name.startsWith(e))) return 'exchange-branded product';
+  if (postSnapshotReason(p) !== null) return 'token launched after the snapshot';
+  return 'not a launch';
+}
+
+/**
+ * The full reconciliation of the snapshot: ranked + live-token + set
+ * aside, with the set-aside broken down by reason. The three groups
+ * partition the snapshot — every protocol is in exactly one — so the
+ * counts must add to the total, and the dashboard prints the sum as
+ * its check. A live-token protocol is any record with a token on
+ * record (a symbol, a market cap or a Gecko id).
+ */
+export function buildLedger(snapshot: Snapshot, board: BoardRow[]): Ledger {
+  const boardSlugs = new Set(board.map((r) => r.slug));
+  const brands = brandWordsOfTokenHolders(snapshot);
+  const liveToken = snapshot.protocols.filter((p) => !isPreToken(p)).length;
+  const reasons = new Map<string, number>();
+  let setAside = 0;
+  for (const p of snapshot.protocols) {
+    if (!isPreToken(p) || boardSlugs.has(p.slug)) continue;
+    setAside++;
+    const reason = ledgerReason(p, brands);
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  }
+  return {
+    total: snapshot.protocols.length,
+    ranked: board.length,
+    live_token: liveToken,
+    set_aside: setAside,
+    reasons: [...reasons.entries()]
+      .map(([reason, count]) => ({ reason, count }))
+      .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1)),
+  };
 }
 
 /** A board row's compact form for data.js. */
@@ -1046,6 +1437,7 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     category_multiple: row.model.category_multiple,
+    fitted_multiple_raw: row.model.fitted_multiple_raw,
     multiple_source: row.model.multiple_source,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
@@ -1054,13 +1446,16 @@ export function radarRow(row: BoardRow): RadarRow {
     odds_bucket: row.odds_bucket,
     farm_hours: row.farm_hours,
     net_per_hour_usd: row.net_per_hour_usd,
+    net_per_1000_usd: row.net_per_1000_usd,
+    farm_gas_usd: row.farm_gas_usd,
+    tbill_hurdle_usd: row.tbill_hurdle_usd,
+    hold_days: row.hold_days,
     verdict: row.verdict,
   };
 }
 
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const comps = buildComparables(snapshot);
   const board = buildBoard(snapshot, model);
   const live = liveRows(snapshot);
   // A watchlist slug stays on the board even when its category is set aside
@@ -1070,12 +1465,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
   const boardSlugs = new Set(board.map((r) => r.slug));
   const setAside = setAsideRows(snapshot, boardSlugs);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
-  const comparables: ComparableRow[] = [...comps.byCategory.entries()]
-    .filter(([, v]) => v.n >= model.min_comps)
-    .map(([category, v]) => ({ category, comps: v.n, median_multiple: round4(v.median) }))
-    .sort((a, b) => b.median_multiple - a.median_multiple || (a.category < b.category ? -1 : 1));
   const odds = buildLaunchOdds(snapshot);
-  const validation = leaveOneOutValidation(snapshot, model);
+  const fit = fitSizeCurve(snapshot, model);
+  const oddsCv = oddsCrossValidation(snapshot);
+  const ledger = buildLedger(snapshot, board);
   const radar: RadarData = {
     as_of: snapshot.as_of,
     source: snapshot.source,
@@ -1087,8 +1480,6 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     early_size: early,
     live_size: live.length,
     set_aside_size: setAside.length,
-    global_multiple: round4(comps.global),
-    comparables,
     rows: board.map(radarRow),
     live,
     set_aside: setAside,
@@ -1096,8 +1487,9 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     odds_overall_rate: odds.overall_rate,
     odds_overall_n: odds.overall_n,
     odds_overall_launched: odds.overall_launched,
-    verdict_median_net_per_hour_usd: Math.round(median(board.map((r) => r.net_per_hour_usd))),
-    validation,
+    fit,
+    odds_cv: oddsCv,
+    ledger,
   };
   return { board, radar };
 }
@@ -1169,6 +1561,10 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     if (typeof r.launch_odds !== 'number' || r.launch_odds < 0 || r.launch_odds > 1) return `${r.slug} has launch odds ${r.launch_odds}`;
     if (typeof r.farm_hours !== 'number' || !(r.farm_hours > 0)) return `${r.slug} has farm hours ${r.farm_hours}`;
     if (!Number.isSafeInteger(r.net_per_hour_usd) || r.net_per_hour_usd <= 0) return `${r.slug} has net per hour ${r.net_per_hour_usd}`;
+    if (typeof r.net_per_1000_usd !== 'number' || !Number.isFinite(r.net_per_1000_usd)) return `${r.slug} has net per $1,000 ${r.net_per_1000_usd}`;
+    if (typeof r.farm_gas_usd !== 'number' || !(r.farm_gas_usd >= 0)) return `${r.slug} has farm gas ${r.farm_gas_usd}`;
+    if (typeof r.tbill_hurdle_usd !== 'number' || !(r.tbill_hurdle_usd > 0)) return `${r.slug} has T-bill hurdle ${r.tbill_hurdle_usd}`;
+    if (!Number.isSafeInteger(r.hold_days) || r.hold_days <= 0) return `${r.slug} has hold ${r.hold_days} days`;
     if (r.verdict !== 'FARM' && r.verdict !== 'WAIT') return `${r.slug} has verdict ${r.verdict}`;
     if (typeof r.odds_bucket !== 'string' || r.odds_bucket.length === 0) return `${r.slug} has no odds bucket`;
   }

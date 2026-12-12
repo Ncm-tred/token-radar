@@ -88,6 +88,7 @@ writeFileSync(
 );
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside, ${radar.set_aside_size} wrapped or staked set aside)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside, ${radar.set_aside_size} set aside) — ledger ${radar.ledger.total} = ${radar.ledger.ranked} + ${radar.ledger.live_token} + ${radar.ledger.set_aside}\n` +
+    `token radar: fitted curve log10(mcap) = ${radar.fit.intercept} + ${radar.fit.slope} x log10(tvl) on ${radar.fit.n} clean comps; leave-one-out miss x${radar.fit.loo_median_factor}, walk-forward miss x${radar.fit.wf_median_factor}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );

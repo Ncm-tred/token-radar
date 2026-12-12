@@ -14,22 +14,29 @@ One sealed snapshot of 758 protocols (DefiLlama, 2026-11-14) goes in. Out
 comes a ranked board of 187 pre-token protocols, a dashboard a reader can
 use offline, and a dossier the judge reads.
 
-The model, radar-2, in one line:
+The model, radar-3, in one line:
 
 ```
-implied = TVL x categoryMultiple x growthMult x maturityMult
+implied = TVL x fittedMultiple x growthMult x maturityMult
 ```
 
-- **categoryMultiple** is the median market-cap / TVL of the live-token
-  protocols in the same category (at least 3 of them, or 2 when the two
-  agree within 2x), or of the nearest donor category when a category has
-  too few live comparables, or the global median when there is no donor.
-  Clamped to 0.05x-1.50x. This is the comparables leg: what the market
-  already pays, per dollar of TVL, for protocols that do the same kind
-  of work.
+- **fittedMultiple** comes from a log-log size curve fitted on the
+  snapshot's own live-token protocols:
+  `log10(market cap) = 3.7575 + 0.4233 x log10(TVL)`, fitted on 96 clean
+  comps (live token, market cap and TVL above zero, exchanges, bridges,
+  liquid staking and versioned products excluded — the same exclusion
+  discipline as the board). The raw curve value is clamped to
+  0.05x-1.50x. A category median would price a $10M protocol and a $1B
+  protocol at the same multiple; the curve does not — bigger protocols
+  trade at lower multiples, and the held-out tests below show the curve
+  is the better predictor.
 - **growthMult** is 1 + clamped 7-day TVL change / 100 x 0.5.
 - **maturityMult** is 0.6 + min(age, 1095 days) / 1095 x 0.4, where age is
   the time since DefiLlama first listed the protocol.
+
+Age is NOT in the value curve: adding it to the curve destroys the
+walk-forward test (median miss x9.13), so age lives in the launch odds
+only.
 
 Wrapped, staked and bridged products of tokens that already trade,
 centralised exchanges and versioned pools are set aside, not ranked,
@@ -46,7 +53,29 @@ how long it takes, derived from the protocol's own category, chains,
 TVL and age. A protocol "records no token" when DefiLlama records none
 for it; that is a record, never proof it has none.
 
-## Launch odds, verdict and net per hour
+## Top 10
+
+| Rank | Protocol | Implied value | Odds | Verdict | Net / $1,000 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Steakhouse Financial | $108.7M | 35% | FARM | +$8.38 |
+| 2 | Sentora Curator | $104.4M | 35% | WAIT | −$96.68 |
+| 3 | Gauntlet | $64.8M | 35% | FARM | +$8.93 |
+| 4 | Veda | $62.3M | 52% | FARM | +$15.07 |
+| 5 | USDD | $42.8M | 52% | FARM | +$9.96 |
+| 6 | Upshift | $24.6M | 52% | WAIT | −$84.52 |
+| 7 | Polymarket International | $22.7M | 86% | FARM | +$38.80 |
+| 8 | CIAN Yield Layer | $19.1M | 52% | WAIT | −$74.84 |
+| 9 | Symbiotic | $17.9M | 52% | WAIT | −$73.51 |
+| 10 | OnRe | $17.5M | 35% | FARM | +$19.35 |
+
+The top 5 are the same five protocols as radar-2, reordered
+(Steakhouse / Sentora / Gauntlet / Veda / USDD instead of Veda /
+Steakhouse / Sentora / Gauntlet / USDD); 8 of the top 10 carry over.
+Values compress about 3x — Veda falls from $342.1M to $62.3M — because
+the fitted curve prices the biggest protocols at much lower multiples
+than a category median did.
+
+## Launch odds, verdict and net per $1,000
 
 The board answers "should I farm this?" as well as "how big if it
 launches?". Each row carries:
@@ -66,37 +95,75 @@ launches?". Each row carries:
 
   Rows with no listing date use the whole cohort's rate of 51%.
   The number is a base rate, never a forecast for that protocol: age
-  conflates "had time to launch" with "will launch".
-- **Net per hour** — implied value x odds / farm hours, where farm
-  hours are the plan's own active minutes (one-off steps plus the
-  weekly step over the hold; the hold itself is waiting, not work).
-  The board median is $945,455/h.
-- **Verdict** — FARM when the odds are at least 1-in-2 and the net
-  per hour is at or above the board median; otherwise WAIT. 47 of
-  187 rows are FARM. The verdict is a reading aid built from the
+  conflates "had time to launch" with "will launch". The odds are
+  cross-checked: five-fold, each fold's bucket rates from the other
+  four folds, AUC 0.700 and Brier 0.208 on 366 protocols (base rate
+  51%) — the odds discriminate, but modestly, and a fitted logistic
+  barely beats these quartile rates, so the odds stay quartile base
+  rates.
+- **Net per $1,000** — the expected airdrop value for a $1,000 deposit,
+  minus gas, against what the same $1,000 earns risk-free. Expected
+  value = implied value x odds x ($1,000 / TVL) — the farmer's
+  pro-rata share of the airdrop, assuming the airdrop splits in
+  proportion to TVL. Gas = the farm plan's transactions at the chain's
+  gas price (Ethereum $10, Solana $0.05, Bitcoin $2, Tron $1, L2s
+  $0.50, other chains $2 per transaction; six one-off transactions
+  plus one a week over the hold). The hurdle = $1,000 x 4.5% x (hold
+  days / 365), the T-bill rate over the hold.
+- **Verdict** — FARM when the net per $1,000 beats the T-bill hurdle;
+  otherwise WAIT. On Ethereum the gas alone usually swamps the
+  expected value, so most Ethereum rows are WAIT — that is the honest
+  consequence, not a bug. The verdict is a reading aid built from the
   same figures, not a second model: the ranking never changes.
 
-## Validation: how wrong is the multiple?
+## Held-out tests: how wrong is the curve?
 
-Leave-one-out check of the multiple leg only: each of the 128
-live-token protocols has its market cap predicted from its own
-category's median multiple with itself left out (same rule as the
-board: category median, two-comparable agreement, donor, global,
-clamped). The median prediction is off by a factor of 5.5x — 27 of
-128 land within 2x, 63 within 5x, 88 within 10x. That is the honest
-size of the error, and the reason the multiple only sets the level
-per category: live multiples inside one category span a median
-173x, so no single multiple can price a protocol precisely. The
-order inside a category is set by TVL, which is exact. Growth and
-maturity multipliers are not validated here — they move the ranking,
-not the level.
+Two tests, both recomputed from the snapshot when the build runs — not
+in-sample fit:
+
+- **Leave-one-out:** the curve is refitted without each of the 96 clean
+  comps and used to predict it. The median prediction is off by **x3.56**
+  (34 of 96 land within 2x, 57 within 5x, 75 within 10x).
+- **Walk-forward:** the curve is fitted on the 44 comps listed before
+  2025 and used to predict the 29 listed in 2025 or later (20 in 2025,
+  9 in 2026). The median prediction is off by **x2.26**.
+
+The category-median rule this replaces misses by x5.53 leave-one-out
+and x4.91 walk-forward on the same tests — the curve is a real
+improvement, not a prettier formula. That is still the honest size of
+the error: no fitted curve prices a protocol precisely, and implied
+value is an estimate, not a price. Growth and maturity multipliers are
+not validated here — they move the ranking, not the level.
+
+## Ledger: every protocol in the snapshot
+
+758 protocols = 187 ranked + 416 live-token + 155 set aside. The three
+groups partition the snapshot: every protocol is in exactly one of
+them, and the counts add up. The set-aside breakdown:
+
+| Why it is set aside | Protocols |
+| --- | --- |
+| category CEX | 42 |
+| category Liquid Staking | 38 |
+| category Bridge | 28 |
+| category Canonical Bridge | 15 |
+| versioned pool | 11 |
+| brand of a token that trades | 7 |
+| wrapped or staked name | 4 |
+| category Liquid Restaking | 3 |
+| category Restaked BTC | 2 |
+| category Cross Chain Bridge | 1 |
+| category Stablecoin Wrapper | 1 |
+| staked-token ticker | 1 |
+| token launched after the snapshot | 1 |
+| tokenised-BTC ticker | 1 |
 
 ## Model sandbox
 
 The dashboard's methodology panel has a model sandbox: change the
 growth weight and the maturity range and the board re-ranks in the
-page, from the same stored multiples. It is the reader's proof the
-ranking is robust to the weights, not tuned to one pair of them.
+page, from the same stored fitted multiples. It is the reader's proof
+the ranking is robust to the weights, not tuned to one pair of them.
 
 ## Run it
 
@@ -111,8 +178,9 @@ Node 22.18 or later, standard library only, no network. The program reads
 
 Open `out/dashboard/index.html` in a browser to use the radar: the board
 is sortable and filterable by category and chain, every row opens a detail
-view with its model breakdown and farm plan, and the methodology panel
-shows the formula and the full comparables table.
+view with its model breakdown and farm plan, the evidence strip on the
+first screen shows the fitted formula and the held-out numbers, and the
+Ledger tab accounts for all 758 snapshot protocols.
 
 ---
 

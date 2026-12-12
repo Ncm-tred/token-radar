@@ -39,6 +39,18 @@ body {
 .fact { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
 .fact span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
 .fact b { font-size: 19px; font-variant-numeric: tabular-nums; }
+.evidence { margin: 18px 0 4px; background: var(--panel); border: 1px solid var(--amber); border-radius: var(--radius); padding: 14px 16px; }
+.evidence-formula { font-size: 16px; font-weight: 700; color: var(--amber-soft); font-variant-numeric: tabular-nums; margin-bottom: 10px; }
+.evidence-items { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.evidence-item { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.evidence-item span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.evidence-item b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.evidence-note { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; }
+.judge-note { border-left: 3px solid var(--amber); padding: 10px 14px; background: var(--panel2); border-radius: 0 8px 8px 0; color: var(--text); }
+@media (max-width: 860px) {
+  .lede { grid-template-columns: 1fr; }
+  .evidence-items { grid-template-columns: 1fr 1fr; }
+}
 .controls { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; padding: 18px 0 14px; }
 .field label, .field .sub { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .field input, .field select {
